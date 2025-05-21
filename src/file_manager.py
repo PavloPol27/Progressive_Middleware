@@ -1,52 +1,85 @@
+import os
+import shutil
 import fsspec
+import pandas as pd
 import asyncio
-import random
 import time
 
+# A) The compressed file (11mb) given by url firstly downloaded locally on the cached storage (by default), then is processed by chunks
+# It takes 12.74s to access the filesystem and download the compressed file on the cached storage
+# Chunks are processed in batches (queue of size 5) to reduce memory overhead
+# The time of processing 20000 rows (20 chunks each 1000 rows) is around 0.50s
+# B) If file is in cache, obviously, the access time is immediate: 0.0s
+# The time of chunk processing is the same as in A)
+# C) If the compressed file is processed direstly from url, the time of access is ~ 0.07s
+# However the direct chunks processing (20 chunks each 1000 rows) (without shuffling) takes around 1.35s
+# D) Case C) but chunks are shuffled: time 1.45s
+
+#TO DO
+# 1. Since asyncronous chunk processing is somehow not supported with pandas read_csv(), find other ways to do it
+# 2. Is there any way to integrate polars read_csv to reduce time and memory overhead.
+
 class FileManager:
-    def __init__(
-            self,
-            base_url,
-            target_protocol='http',
-            cache_storage_path = '../../../Data'
-        ):
+    def __init__(self, base_url,
+                 shuffle_cache='shuffled_cache'):
         self.base_url = base_url
-        self.fs = fsspec.filesystem(
-            "simplecache",
-            target_protocol="http",
-            cache_storage=cache_storage_path
-        )
+        # Base script directory
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+
+        # shuffled chunk cache
+        self.shuffle_cache = os.path.join(script_dir, shuffle_cache)
+
+        # HTTP filesystem (streaming, no raw caching)
+        self.fs = fsspec.filesystem("http")
 
     def __repr__(self):
-        return f"<FileManager url={self.base_url}, file_system={self.fs}>"
+        return (
+            f"<FileManager url={self.base_url}, "
+            f"shuffle_cache={self.shuffle_cache} "
+        )
 
-    def list_files(self, pattern):
-        full_pattern_url = f"{self.base_url}{pattern}"
-        return self.fs.glob(full_pattern_url)
-    
-    def download_files_sync(self, files):
-        print("\nSynchronous download")
+    async def _stream_chunks_async(self, queue, chunk_size=1000, max_rows=20000):
+        start_fs = time.perf_counter()
+        f = self.fs.open(self.base_url, mode="rb")
+        end_fs = time.perf_counter()
+        print(f"\nFS open time: {end_fs - start_fs:.2f}s")
+
+        total_rows = 0
+        chunk_id = 1
         start = time.perf_counter()
-        for path in files:
-            with self.fs.open(path, "rb") as f:
-                _ = f.read()
-                print(f"Downloaded (sync): {path.split('/')[-1]}")
-        end = time.perf_counter()
-        print(f"\nTotal sync download time: {end - start:.2f} seconds")
+        try:
+            for chunk_df in pd.read_csv(
+                f,
+                compression='bz2',
+                chunksize=chunk_size,
+                dtype=str
+            ):
+                # async shuffle (numpy.random.permutation, which is based on Fisher–Yates) using threads
+                shuffled = await asyncio.to_thread(lambda df: df.sample(frac=1.0), chunk_df)
 
-    async def _fetch_file_async(self, path):
-        async_fs = fsspec.filesystem("http", asynchronous=True)
-        session = await async_fs.set_session()
-        out = await async_fs._cat([path])
-        print(f"Downloaded (async): {path.split('/')[-1]}")
-        await session.close()
+                # caching shuffled chunk
+                shuffle_path = os.path.join(
+                    self.shuffle_cache,
+                    f"shuffled_{chunk_id}.parquet"
+                )
+                shuffled.to_parquet(shuffle_path, index=False)
 
-    async def download_files_async(self, files, batch_size=2):
-        print("\nAsynchronous download (batched)")
-        start = time.perf_counter()
-        batches = [files[i:i + batch_size] for i in range(0, len(files), batch_size)]
-        print(batches)
-        for batch in batches:
-            await asyncio.gather(*(self._fetch_file_async(f) for f in batch))
+                # putting in the queue shuffled DataFrame for consumer
+                await queue.put(shuffled)
+
+                # tracking
+                print(f"Chunk {chunk_id} shuffled and enqueued, rows={len(shuffled)}")
+                print(f"Queue size: {queue.qsize()}")
+
+                total_rows += len(shuffled)
+                if total_rows >= max_rows:
+                    break
+                chunk_id += 1
+        finally:
+            f.close()
+
+        # final signal
+        await queue.put(None)
         end = time.perf_counter()
-        print(f"\nTotal async download time: {end - start:.2f} seconds")
+        print(f"\nTotal processing time: {end - start:.2f} seconds")
+        print(f"Finished after {chunk_id} chunks.")

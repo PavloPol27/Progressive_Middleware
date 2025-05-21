@@ -1,25 +1,23 @@
-from file_manager import FileManager
-import random
 import asyncio
+from file_manager import FileManager
 
-url = "https://www.aviz.fr/nyc-taxi/"
-pattern="green_tripdata_2016-1*.csv.bz2"
+async def receive_chunks(queue):
+    chunk_id = 1
+    while True:
+        chunk = await queue.get()
+        if chunk is None:
+            break
+        print("Consumer got chunk:", chunk_id)
+        chunk_id += 1
 
-fm = FileManager(url)
+async def main():
+    url = "https://www.aviz.fr/nyc-taxi/green_tripdata_2016-11.csv.bz2"
+    fm = FileManager(url)
 
-csv_files = fm.list_files(pattern)
-print(f"Found {len(csv_files)} files")
+    queue = asyncio.Queue(maxsize=5)  # RAM limit
+    producer = asyncio.create_task(fm._stream_chunks_async(queue))
+    consumer = asyncio.create_task(receive_chunks(queue))
 
-# Pick 10 random files
-selected_files = random.sample(csv_files, 2)
-print("Selected files:")
-for f in selected_files:
-    print(f)
+    await asyncio.gather(producer, consumer)
 
-# # Sync download
-# fm.download_files_sync(selected_files)
-
-# Async download
-asyncio.run(fm.download_files_async(selected_files, batch_size=5))
-
-
+asyncio.run(main())
