@@ -1,3 +1,6 @@
+
+---
+
 ## Installation
 
 This project uses [Poetry](https://python-poetry.org/) tool for dependency and environment management.
@@ -8,7 +11,26 @@ This project uses [Poetry](https://python-poetry.org/) tool for dependency and e
 
 ```bash
 curl -sSL https://install.python-poetry.org | python3 -
-````
+```
+
+After installation, make sure `poetry` is in your `PATH`. On Linux/macOS, add the following to your shell configuration file (e.g., `~/.bashrc`, `~/.zshrc`):
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc  # or ~/.zshrc
+```
+
+Then reload your shell:
+
+```bash
+source ~/.bashrc   # or source ~/.zshrc
+```
+
+Verify installation:
+
+```bash
+poetry --version
+```
 
 **On Windows (PowerShell):**
 
@@ -30,15 +52,14 @@ poetry install
 ### 3. Run the code
 
 ```bash
-poetry run python src/main.py
+cd src
+poetry run python main.py
 ```
 
 ## Requirements
 
-* Python >=3.9
-* Poetry >=1.2
-
-
+* Python >= 3.9
+* Poetry >= 1.2
 
 ## Useful Poetry Commands
 

@@ -1,45 +1,68 @@
+from progressive_middleware_config import ProgressiveMiddlewareConfig
 import os
 import fsspec
 import pandas as pd
 import asyncio
 import time
-from pydantic import BaseModel
 
-# A) The compressed file (11mb) given by url firstly downloaded locally on the cached storage (by default), then is processed by chunks
-# It takes 12.74s to access the filesystem and download the compressed file on the cached storage
-# Chunks are processed in batches (queue of size 5) to reduce memory overhead
-# The time of processing 20000 rows (20 chunks each 1000 rows) is around 0.50s
-# B) If file is in cache, obviously, the access time is immediate: 0.0s
-# The time of chunk processing is the same as in (A)
-# C) If the compressed file is processed directly from url, the time of access is ~ 0.07s
-# However the direct chunks processing (20 chunks each 1000 rows) (without shuffling) takes around 1.35s
-# D) Case C) but chunks are shuffled: time 1.45s
 
-#TO DO
-# 1. Since asynchronous chunk processing is somehow not supported with pandas read_csv(), find other ways to do it
-# 2. Is there any way to integrate polars read_csv to reduce time and memory overhead.
+class ProgressiveMiddleware:
+    """
+    Middleware service for progressive data access and streaming.
 
-class FileManager:
-    def __init__(self, base_url:str, shuffle_cache: str='shuffled_cache') -> None:
-        self.base_url = base_url
-        # Base script directory
-        script_dir = os.path.dirname(os.path.abspath(__file__))
+    This class uses configuration from `ProgressiveMiddlewareConfig`
+    to initialize necessary resources such as the HTTP file system,
+    and provides access to the cache directory for shuffled chunks.
 
-        # shuffled chunk cache directory
-        self.shuffle_cache = os.path.join(script_dir, shuffle_cache)
+    It is designed to support progressive loading, shuffling, and
+    serving of large datasets from remote sources.
 
-        # HTTP filesystem (streaming, no raw caching)
+    Attributes:
+        config (ProgressiveMiddlewareConfig): Configuration settings.
+        fs (fsspec.AbstractFileSystem): HTTP file system interface for remote access.
+        shuffle_cache_path (Path): Path to the local directory used to store shuffled chunks.
+    """
+
+    def __init__(self, config: ProgressiveMiddlewareConfig) -> None:
+        """
+        Initializes the middleware with the given configuration.
+
+        Args:
+            config (ProgressiveMiddlewareConfig): A validated configuration instance.
+        """
+        self.config = config
         self.fs = fsspec.filesystem("http")
+        self.shuffle_cache_path = config.shuffle_cache_path
 
     def __repr__(self) -> str:
-        return (
-            f"<FileManager url={self.base_url}, "
-            f"shuffle_cache={self.shuffle_cache} "
-        )
+        """
+        Returns a string representation of the middleware instance.
 
-    async def _stream_chunks_async(self, queue:asyncio.Queue, chunk_size:int=1000, max_rows:int=20000) -> None:
+        Returns:
+            str: A string showing the base URL and the cache path.
+        """
+        return f"<FileManager url={self.config.base_url}, cache={self.shuffle_cache_path}>"
+
+    async def stream_chunks_async(
+            self,
+            queue: asyncio.Queue,
+            chunk_size: int = 1000,
+            max_rows: int = 20000
+        ) -> None:
+        """
+        Asynchronously streams, shuffles, caches, and queues CSV chunks.
+
+        This function:
+        - Downloads the file from a URL without saving it entirely to disk.
+        - Reads it in small chunks, each with a set number of rows.
+        - Randomly shuffles each chunk.
+        - Saves each shuffled chunk as a Parquet file in a local cache folder.
+        - Puts each chunk into a queue to pass them to the consumer.
+
+        At the end, it puts `None` in the queue to signal that all data has been sent.
+        """
         start_fs = time.perf_counter()
-        f = self.fs.open(self.base_url, mode="rb")
+        f = self.fs.open(self.config.base_url, mode="rb")
         end_fs = time.perf_counter()
         print(f"\nFS open time: {end_fs - start_fs:.2f}s")
 
@@ -58,7 +81,7 @@ class FileManager:
 
                 # caching shuffled chunk
                 shuffle_path = os.path.join(
-                    self.shuffle_cache,
+                    self.config.shuffle_cache,
                     f"shuffled_{chunk_id}.parquet"
                 )
                 shuffled.to_parquet(shuffle_path, index=False)
