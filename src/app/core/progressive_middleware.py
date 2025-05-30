@@ -1,5 +1,7 @@
 import fsspec
 import pandas as pd
+from typing import Optional
+import random
 import asyncio
 import logging
 
@@ -22,15 +24,16 @@ class ProgressiveMiddleware:
         fs (fsspec.AbstractFileSystem): filesystem object to open remote resources.
     """
 
-    def __init__(self, base_url: str) -> None:
+    def __init__(self, base_url: str, seed: Optional[int] = None) -> None:
         """
         Initializes the ProgressiveMiddleware with a remote URL.
 
         Args:
-            base_url (str): HTTP/HTTPS link to a CSV file
+            base_url (str): HTTP/HTTPS link to a CSV file(s)
         """
         self.base_url = base_url
         self.fs = fsspec.filesystem("http")
+        self.seed = seed
 
     def __repr__(self) -> str:
         """
@@ -52,21 +55,28 @@ class ProgressiveMiddleware:
         chunk_id = 1
 
         try:
-            with self.fs.open(self.base_url, mode="rb") as f:
-                for chunk_df in pd.read_csv(
-                    f,
-                    compression='bz2',
-                    chunksize=chunk_size,
-                    dtype=str
-                ):
-                    # async shuffle (numpy.random.permutation, which is based on Fisher–Yates) using separated thread
-                    shuffled = await asyncio.to_thread(lambda df: df.sample(frac=1.0), chunk_df)
+            glob_files = self.fs.glob(self.base_url)
+            if self.seed is not None:
+                random.seed(self.seed)
+            random.shuffle(glob_files)
+            for file in glob_files:
+                logger.info(file)
 
-                    # puts the shuffled chunk in the queue
-                    await queue.put(shuffled)
-
-                    logger.info(f"Chunk {chunk_id} with {len(shuffled)} rows is put in the queue")
-                    chunk_id += 1
+            # with self.fs.open(self.base_url, mode="rb") as f:
+            #     for chunk_df in pd.read_csv(
+            #         f,
+            #         compression='bz2',
+            #         chunksize=chunk_size,
+            #         dtype=str
+            #     ):
+            #         # async shuffle (numpy.random.permutation, which is based on Fisher–Yates) using separated thread
+            #         shuffled = await asyncio.to_thread(lambda df: df.sample(frac=1.0, random_state=self.seed + chunk_id), chunk_df)
+            #
+            #         # puts the shuffled chunk in the queue
+            #         await queue.put(shuffled)
+            #
+            #         logger.info(f"Chunk {chunk_id} with {len(shuffled)} rows is put in the queue")
+            #         chunk_id += 1
         except Exception as e:
             logger.error(f"Error in stream_chunks_async: {e}")
         finally:
