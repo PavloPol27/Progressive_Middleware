@@ -1,5 +1,6 @@
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, HttpUrl
+from typing import Optional
 from fastapi.responses import StreamingResponse
 from src.app.core.progressive_middleware import ProgressiveMiddleware
 import pyarrow as pa
@@ -21,8 +22,9 @@ class StreamRequest(BaseModel):
     Accepts only valid HTTP/HTTPS URLs.
     """
     url: HttpUrl
+    seed: Optional[int] = None
 
-async def stream_arrow_chunks(url: HttpUrl):
+async def stream_arrow_chunks(url: HttpUrl, seed: Optional[int] = None):
     """
         Streams shuffled chunks of a remote CSV file as Apache Arrow IPC byte streams.
         Current version works only with one remote CSV file
@@ -34,7 +36,7 @@ async def stream_arrow_chunks(url: HttpUrl):
             bytes: serialized Apache Arrow table
     """
     try:
-        middleware = ProgressiveMiddleware(str(url))
+        middleware = ProgressiveMiddleware(str(url), seed=seed)
         queue = asyncio.Queue(maxsize=10)
 
         # launches producer in the background
@@ -82,7 +84,8 @@ async def stream_chunks(request: StreamRequest):
 
     Client sends a JSON with a single field:
         {
-            "url": "https://path.com/data.csv.bz2"
+            "url": "https://path.com/data.csv.bz2",
+            "seed": 42
         }
 
     Returns:
@@ -90,6 +93,6 @@ async def stream_chunks(request: StreamRequest):
     """
     logger.info(f"Received streaming request for URL: {request.url}")
     return StreamingResponse( # sends arrow-encoded byte chunks, not arrow objects
-        stream_arrow_chunks(request.url),
+        stream_arrow_chunks(request.url, request.seed),
         media_type="application/vnd.apache.arrow.stream"
     )

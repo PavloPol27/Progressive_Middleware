@@ -1,4 +1,5 @@
 import fsspec
+from typing import Optional
 import pandas as pd
 import asyncio
 import logging
@@ -22,7 +23,7 @@ class ProgressiveMiddleware:
         fs (fsspec.AbstractFileSystem): filesystem object to open remote resources.
     """
 
-    def __init__(self, base_url: str) -> None:
+    def __init__(self, base_url: str, seed: Optional[int] = None) -> None:
         """
         Initializes the ProgressiveMiddleware with a remote URL.
 
@@ -31,6 +32,7 @@ class ProgressiveMiddleware:
         """
         self.base_url = base_url
         self.fs = fsspec.filesystem("http")
+        self.seed = seed
 
     def __repr__(self) -> str:
         """
@@ -60,7 +62,12 @@ class ProgressiveMiddleware:
                     dtype=str
                 ):
                     # async shuffle (numpy.random.permutation, which is based on Fisher–Yates) using separated thread
-                    shuffled = await asyncio.to_thread(lambda df: df.sample(frac=1.0), chunk_df)
+                    shuffled = await asyncio.to_thread(
+                        lambda df: df.sample(
+                            frac=1.0,
+                            random_state=self.seed + chunk_id
+                        ),chunk_df
+                    )
 
                     # puts the shuffled chunk in the queue
                     await queue.put(shuffled)
