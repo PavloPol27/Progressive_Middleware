@@ -12,6 +12,7 @@ def read_transferred_chunks(arrow_file_path: str):
     with open(arrow_file_path, "rb") as f:
         reader = ipc.open_stream(f)
         for batch in reader:
+            print(batch.to_pandas().columns.values.tolist())
             print(batch.to_pandas().head())
 
 read_transferred_chunks("streamed.arrow")
