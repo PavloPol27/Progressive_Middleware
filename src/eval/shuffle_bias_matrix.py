@@ -29,11 +29,11 @@ for _ in range(iterations1):
 normalized1 = counts1 / iterations1
 
 plt.figure(figsize=(12, 12))
-sns.heatmap(normalized1, cmap="coolwarm", square=True,
-            xticklabels=2, yticklabels=2, vmin=1/n1 - 0.05, vmax=1/n1 + 0.05)
-plt.title("Shuffle Bias Matrix (Full Fisher-Yates on 100 Elements)")
-plt.xlabel("Final Position")
-plt.ylabel("Original Value")
+sns.heatmap(normalized1, cmap="RdYlGn", square=True,
+            xticklabels=2, yticklabels=2, vmin=1/n1 - 0.05, vmax=1/n1 + 0.05, cbar=False)
+plt.title("Shuffle Bias Matrix (Full Fisher–Yates Shuffle, 100 Elements, 1000 Iterations)")
+plt.xlabel("Final Position (j)")
+plt.ylabel("Original Value (i)")
 plt.tight_layout()
 plt.show()
 
@@ -56,8 +56,8 @@ expected2 = np.full_like(observed2, 1 / n2)
 diff2 = observed2 - expected2
 
 plt.figure(figsize=(10, 10))
-sns.heatmap(diff2, cmap="coolwarm", vmin=1/n2 - 0.05, vmax=1/n2 + 0.05, cbar_kws={"label": "Observed - Expected"})
-plt.title("Shuffle Bias Matrix (First 10 Elements Shuffled vs Global Uniform Expectation)")
+sns.heatmap(diff2, cmap="RdYlGn", vmin=1/n2 - 0.2, vmax=1/n2 + 0.2, cbar=False)
+plt.title("Shuffle Bias Matrix (First chunk (10 Elements) Shuffled vs Global Uniform Expectation)")
 plt.xlabel("Final Position (j)")
 plt.ylabel("Original Index (i)")
 plt.tight_layout()
