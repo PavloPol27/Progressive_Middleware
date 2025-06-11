@@ -73,35 +73,40 @@ class ProgressiveMiddleware:
             t3 = time.perf_counter()
             logger.info(f"Created {len(file_objs)} OpenFile objects in {t3 - t2:.3f} sec")
 
+            # semaphore to limit concurrent file opens
+            semaphore = asyncio.Semaphore(5)
+
             # an async function to initialize one reader per file
             async def initialize_reader(file_obj):
-                url = str(file_obj)
-                logger.info(f"Opening file: {url}")
-                # since file_obj.OpenFile.open() is blocking method(blocks the main thread),
-                # -> we run the opening in the background (separate thread)
-                f = await asyncio.to_thread(file_obj.open)
+                async with semaphore:
+                    url = str(file_obj)
+                    start_time = time.perf_counter()
+                    logger.info(f"Opening file: {url}")
+                    # since file_obj.OpenFile.open() is blocking method(blocks the main thread),
+                    # -> we run the opening in the background (separate thread)
+                    f = await asyncio.to_thread(file_obj.open)
+                    open_time = time.perf_counter()
+                    logger.info(f"File opened in {open_time - start_time:.3f}s: {url}")
 
-                # set the chunk size in bytes manually for the reading purposes
-                # TO DO: test different block sizes (check the number of rows in the chunk)
-                read_params = pa_csv.ReadOptions(
-                    skip_rows=1,
-                    use_threads=False,
-                    block_size=2048 * 2048
-                )
+                    # set the chunk size in bytes manually for the reading purposes
+                    # TO DO: test different block sizes (check the number of rows in the chunk)
+                    read_params = pa_csv.ReadOptions(
+                        skip_rows=1,
+                        use_threads=False,
+                        block_size=1024 * 1024
+                    )
 
-                parse_opts = pa_csv.ParseOptions(
-                    delimiter=",",
-                    quote_char='"',
-                    double_quote=True,
-                    newlines_in_values=False
-                )
+                    parse_opts = pa_csv.ParseOptions(
+                        delimiter=",",
+                        quote_char='"',
+                        double_quote=True,
+                        newlines_in_values=False
+                    )
 
-                reader = pa_csv.open_csv(
-                    f,
-                    read_options=read_params,
-                    parse_options=parse_opts,
-                )
-                return reader
+                    reader = pa_csv.open_csv(f, read_options=read_params, parse_options=parse_opts,)
+                    end_time = time.perf_counter()
+                    logger.info(f"Reader created in {end_time - open_time:.3f}s: {url}")
+                    return reader
 
             # init all readers in parallel
             t4 = time.perf_counter()
