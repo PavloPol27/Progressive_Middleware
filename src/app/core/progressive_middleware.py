@@ -100,10 +100,10 @@ class ProgressiveMiddleware:
 
             start_time = time.perf_counter()
             first_file = file_objs[0]
+            url_1 = str(first_file)
             loop = asyncio.get_event_loop()
             f = await loop.run_in_executor(self.executor, first_file.open)
             read_params = pa_csv.ReadOptions(
-                skip_rows=1,
                 use_threads=True,  # Enable multi-threading for PyArrow
                 block_size=1024 * 1024  # Larger block size for better performance
             )
@@ -123,7 +123,7 @@ class ProgressiveMiddleware:
             batch = await asyncio.to_thread(reader.read_next_batch)
             schema = batch.schema
             end_time = time.perf_counter()
-            logger.info(f"Reader created in {end_time - start_time:.3f}s")
+            logger.info(f"Reader created in {end_time - start_time:.3f}s: {url_1}")
 
             convert_opts = pa_csv.ConvertOptions(column_types=schema)
 
@@ -138,6 +138,7 @@ class ProgressiveMiddleware:
             for idx, task in enumerate(asyncio.as_completed(reader_tasks)):
                 try:
                     reader = await task
+                    readers.append(reader)
                     async def read_chunks_loop(r, file_idx):
                         while True:
                             chunk = await asyncio.to_thread(r.read_next_batch)
