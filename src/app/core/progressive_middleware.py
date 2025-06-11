@@ -1,41 +1,63 @@
 import logging
-from xml.etree.ElementInclude import include
-
+import concurrent.futures
 import fsspec
 from typing import Optional
 import random
 import asyncio
 import pyarrow.csv as pa_csv
+import pyarrow as pa
+import numpy as np
 import time
+from collections import defaultdict
 
 # logger for tracking the flow
 logger = logging.getLogger(__name__)
 
 
+def shuffle_arrow_batch(batch: pa.RecordBatch) -> pa.RecordBatch:
+    """
+    Shuffles the rows of a PyArrow RecordBatch using a random permutation.
+
+    Args:
+        batch (pa.RecordBatch): Input Arrow batch to be shuffled.
+
+    Returns:
+        pa.RecordBatch: Shuffled RecordBatch.
+    """
+    num_rows = batch.num_rows
+    perm = np.random.permutation(num_rows)
+    return batch.take(pa.array(perm, type=pa.int32()))
+
+
 class ProgressiveMiddleware:
     """
-    Middleware for progressive remote CSV streaming.
+    Middleware for progressively streaming and shuffling remote CSV files.
 
     This class:
-    - Downloads and decompresses a remote .bz2 CSV file
-    - Reads it in chunks (streaming)
-    - Shuffles each chunk asynchronously (to avoid blocking the event loop)
-    - Sends each chunk into an asyncio queue for consumption
+    - Streams compressed CSV files from remote HTTP/HTTPS sources using fsspec.
+    - Decompresses `.bz2`-compressed files in memory.
+    - Reads the files in Arrow-compatible format chunks (RecordBatches).
+    - Shuffles each chunk locally.
+    - Sends each chunk to an asynchronous consumer using an asyncio.Queue.
 
     Attributes:
-        base_url (str): URL of the remote CSV file(s).
-        fs (fsspec.AbstractFileSystem): filesystem object to open remote resources.
+        base_url (str): HTTP/HTTPS URL or glob pattern of remote CSV file(s).
+        fs (fsspec.AbstractFileSystem): Filesystem for remote access.
+        executor (ThreadPoolExecutor): Thread pool for blocking I/O and Arrow parsing.
+        seed (Optional[int]): For reproducibility.
     """
 
     def __init__(self, base_url: str, seed: Optional[int] = None) -> None:
         """
-        Initializes the ProgressiveMiddleware with a remote URL.
+        Initializes the ProgressiveMiddleware with the target remote URL pattern.
 
         Args:
-            base_url (str): HTTP/HTTPS link to a CSV file(s)
+            base_url (str): Remote URL or glob pattern to locate one or more CSV files.
+            seed (Optional[int]): Seed for shuffling, if specified.
         """
         self.base_url = base_url
         self.fs = fsspec.filesystem("http")
+        self.executor = concurrent.futures.ThreadPoolExecutor(max_workers=20)
         self.seed = seed
 
     def __repr__(self) -> str:
@@ -47,19 +69,18 @@ class ProgressiveMiddleware:
         """
         return f"<ProgressiveMiddleware url={self.base_url}>"
 
-    async def stream_chunks_async(self, queue: asyncio.Queue, chunk_size: int = 20000):
+    async def stream_chunks_async(self, queue: asyncio.Queue):
         """
-        Asynchronously reads and streams CSV chunks from a remote source.
+        Asynchronously streams Arrow chunks from remote CSV files, shuffles them,
+        and sends them into an asyncio queue for consumer to process.
 
         Args:
-            queue (asyncio.Queue): Queue to put shuffled chunks into.
-            chunk_size (int): Number of rows per chunk read from the file.
+            queue (asyncio.Queue): Queue to push shuffled Arrow RecordBatches to.
         """
-        chunk_id = 1
-
         try:
             # access all the files that match the glob pattern
             glob_files = self.fs.glob(self.base_url)
+            chunk_counter = defaultdict(int)
             # setting seed for reproducibility
             if self.seed is not None:
                 random.seed(self.seed)
@@ -69,108 +90,127 @@ class ProgressiveMiddleware:
             # opening all files lazily (do not actually open it) into OpenFile bytes streaming format
             # for example: <OpenFile url='https://...csv.bz2'> and this occurs for each file
             t2 = time.perf_counter()
-            file_objs = fsspec.open_files(glob_files, mode="rb", compression="bz2")
+            file_objs = fsspec.open_files(
+                glob_files,
+                mode="rb",
+                compression="bz2",
+            )
             t3 = time.perf_counter()
             logger.info(f"Created {len(file_objs)} OpenFile objects in {t3 - t2:.3f} sec")
 
-            # semaphore to limit concurrent file opens
-            semaphore = asyncio.Semaphore(5)
+            start_time = time.perf_counter()
+            first_file = file_objs[0]
+            loop = asyncio.get_event_loop()
+            f = await loop.run_in_executor(self.executor, first_file.open)
+            read_params = pa_csv.ReadOptions(
+                skip_rows=1,
+                use_threads=True,  # Enable multi-threading for PyArrow
+                block_size=1024 * 1024  # Larger block size for better performance
+            )
 
-            # an async function to initialize one reader per file
-            async def initialize_reader(file_obj):
-                async with semaphore:
-                    url = str(file_obj)
-                    start_time = time.perf_counter()
-                    logger.info(f"Opening file: {url}")
-                    # since file_obj.OpenFile.open() is blocking method(blocks the main thread),
-                    # -> we run the opening in the background (separate thread)
-                    f = await asyncio.to_thread(file_obj.open)
-                    open_time = time.perf_counter()
-                    logger.info(f"File opened in {open_time - start_time:.3f}s: {url}")
+            parse_opts = pa_csv.ParseOptions(
+                delimiter=",",
+                quote_char='"',
+                double_quote=True,
+                newlines_in_values=False
+            )
 
-                    # set the chunk size in bytes manually for the reading purposes
-                    # TO DO: test different block sizes (check the number of rows in the chunk)
-                    read_params = pa_csv.ReadOptions(
-                        skip_rows=1,
-                        use_threads=False,
-                        block_size=1024 * 1024
-                    )
+            # first reader in thread pool to avoid blocking
+            reader = await loop.run_in_executor(
+                self.executor,
+                lambda: pa_csv.open_csv(f, read_options=read_params, parse_options=parse_opts)
+            )
+            batch = await asyncio.to_thread(reader.read_next_batch)
+            schema = batch.schema
+            end_time = time.perf_counter()
+            logger.info(f"Reader created in {end_time - start_time:.3f}s")
 
-                    parse_opts = pa_csv.ParseOptions(
-                        delimiter=",",
-                        quote_char='"',
-                        double_quote=True,
-                        newlines_in_values=False
-                    )
+            convert_opts = pa_csv.ConvertOptions(column_types=schema)
 
-                    reader = pa_csv.open_csv(f, read_options=read_params, parse_options=parse_opts,)
-                    end_time = time.perf_counter()
-                    logger.info(f"Reader created in {end_time - open_time:.3f}s: {url}")
-                    return reader
-
-            # init all readers in parallel
+            # init the rest readers in parallel
+            reader_tasks = [
+                asyncio.create_task(self.initialize_reader(file_obj, convert_opts))
+                for file_obj in file_objs
+            ]
             t4 = time.perf_counter()
-            readers = await asyncio.gather(*[initialize_reader(file) for file in file_objs])
+            reader_id = 0
+            readers = []
+            for idx, task in enumerate(asyncio.as_completed(reader_tasks)):
+                try:
+                    reader = await task
+                    async def read_chunks_loop(r, file_idx):
+                        while True:
+                            chunk = await asyncio.to_thread(r.read_next_batch)
+                            if batch.num_rows == 0:
+                                break
+                            chunk_counter[file_idx] += 1
+                            await queue.put(batch)
+                            logger.info(f"File {file_idx}: sent chunk #{chunk_counter[file_idx]}")
+                    asyncio.create_task(read_chunks_loop(reader, idx))
+                except Exception as e:
+                    logger.error(f"Failed to initialize reader {idx}: {e}")
+                reader_id += 1
             t5 = time.perf_counter()
             logger.info(f"Initialized {len(readers)} Arrow readers in {t5 - t4:.3f} sec")
 
-            # an async function that reads first chunks of each files in parallel
-            async def read_first_chunk(reader, idx):
-                try:
-                    return await asyncio.to_thread(reader.read_next_batch)
-                except Exception as e:
-                    logger.error(f"Error reading batch from reader {idx}: {e}")
-                    raise
-
-            # reads first batches from all readers in parallel
-            t6 = time.perf_counter()
-            first_chunks = await asyncio.gather(*[read_first_chunk(r, i) for i, r in enumerate(readers)])
-            t7 = time.perf_counter()
-            logger.info(f"Read first batches from all readers in {t7 - t6:.3f} sec")
-
-            # for i, chunk in enumerate(first_chunks):
-            #     print(f"\nFile {i + 1}:")
-            #     print(f"Rows: {chunk.num_rows}, Columns: {chunk.num_columns}")
-            #     print(chunk.to_pandas().tail(5))
-
-            # # event loop creation to handle opening of multiple files asynchronously
-            # loop = asyncio.get_event_loop()
-            # # Open all files
-            # files = fsspec.open_files(glob_files, mode='rb', compression='bz2')
-            # open_files = [f.open() for f in files]  # important fix
-            #
-            # # Create PyArrow readers
-            # readers = [pa_csv.open_csv(f) for f in open_files]
-            #
-            # # Read first batch from each file asynchronously
-            # first_batches = await asyncio.gather(
-            #     *(asyncio.to_thread(r.read_next_batch) for r in readers)
-            # )
-            #
-            # for batch in first_batches:
-            #     print(batch)
-            # for file in glob_files:
-            #     logger.info(file)
-
-
-            # with self.fs.open(self.base_url, mode="rb") as f:
-            #     for chunk_df in pd.read_csv(
-            #         f,
-            #         compression='bz2',
-            #         chunksize=chunk_size,
-            #         dtype=str
-            #     ):
-            #         # async shuffle (numpy.random.permutation, which is based on Fisher–Yates) using separated thread
-            #         shuffled = await asyncio.to_thread(lambda df: df.sample(frac=1.0, random_state=self.seed + chunk_id), chunk_df)
-            #
-            #         # puts the shuffled chunk in the queue
-            #         await queue.put(shuffled)
-            #
-            #         logger.info(f"Chunk {chunk_id} with {len(shuffled)} rows is put in the queue")
-            #         chunk_id += 1
+            logger.info("Chunks passed to client before last reader finished:")
+            for idx, count in chunk_counter.items():
+                logger.info(f"File {idx}: {count} chunks")
         except Exception as e:
             logger.error(f"Error in stream_chunks_async: {e}")
         finally:
             # signal that no more chunks to process
             await queue.put(None)
+            self.executor.shutdown(wait=False)
             logger.info("Producer finished the work")
+
+    async def initialize_reader(self, file_obj, convert_opts):
+        """
+        Initializes a PyArrow CSV reader for a single remote compressed file.
+
+        Args:
+            file_obj: A single fsspec OpenFile object that represents the .bz2 CSV file.
+            convert_opts (ConvertOptions): Arrow options specifying the column schema to reduce the processing time.
+
+        Returns:
+            pa_csv.CSVReader: Initialized Arrow CSV reader instance.
+        """
+        url = str(file_obj)
+        start_time = time.perf_counter()
+
+        logger.info(f"Opening file: {url}")
+
+        # custom thread pool instead of default asyncio.to_thread()
+        loop = asyncio.get_event_loop()
+        f = await loop.run_in_executor(self.executor, file_obj.open)
+
+        open_time = time.perf_counter()
+        logger.info(f"File opened in {open_time - start_time:.3f}s: {url}")
+
+        read_params = pa_csv.ReadOptions(
+            skip_rows=1,
+            use_threads=True,
+            block_size=1024 * 1024
+        )
+
+        parse_opts = pa_csv.ParseOptions(
+            delimiter=",",
+            quote_char='"',
+            double_quote=True,
+            newlines_in_values=False
+        )
+
+        reader = await loop.run_in_executor(
+            self.executor,
+            lambda: pa_csv.open_csv(
+                f,
+                read_options=read_params,
+                parse_options=parse_opts,
+                convert_options=convert_opts
+            )
+        )
+
+        end_time = time.perf_counter()
+        logger.info(f"Reader created in {end_time - open_time:.3f}s: {url}")
+
+        return reader

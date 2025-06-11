@@ -27,7 +27,7 @@ class StreamRequest(BaseModel):
 async def stream_arrow_chunks(url: HttpUrl, seed: Optional[int] = None):
     """
         Streams shuffled chunks of a remote CSV file as Apache Arrow IPC byte streams.
-        Current version works only with one remote CSV file
+        Works with multiple files
 
         Args:
         url (HttpUrl): remote dataset URL to stream.
@@ -41,6 +41,7 @@ async def stream_arrow_chunks(url: HttpUrl, seed: Optional[int] = None):
 
         # launches producer in the background
         producer_task = asyncio.create_task(middleware.stream_chunks_async(queue))
+
         start_time = time.perf_counter()
         first_chunk_sent = False
 
@@ -51,10 +52,11 @@ async def stream_arrow_chunks(url: HttpUrl, seed: Optional[int] = None):
                 break
 
             try:
-                table = pa.Table.from_pandas(chunk) # converts df to Arrow Table
+
+                # table = pa.Table.from_pandas(chunk) # converts df to Arrow Table
                 sink = io.BytesIO() # in-memory byte buffer for Arrow streaming
-                with ipc.RecordBatchStreamWriter(sink, table.schema) as writer:
-                    writer.write_table(table)
+                with ipc.RecordBatchStreamWriter(sink, chunk.schema) as writer:
+                    writer.write_batch(chunk)
                 sink.seek(0) # resets the internal pointer back to the beginning of the buffer
 
                 if not first_chunk_sent:
