@@ -82,9 +82,10 @@ async def stream_chunks(request: StreamRequest):
     """
     API endpoint to stream shuffled Arrow chunks from a given csv URL.
 
-    Client sends a JSON with a single field:
+    Client sends a JSON with two fields:
         {
-            "url": "https://path.com/data.csv.bz2"
+            "url": "https://path.com/data.csv.bz2",
+            "seed": 42
         }
 
     Returns:
