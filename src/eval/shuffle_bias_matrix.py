@@ -31,34 +31,43 @@ normalized1 = counts1 / iterations1
 plt.figure(figsize=(12, 12))
 sns.heatmap(normalized1, cmap="RdYlGn", square=True,
             xticklabels=2, yticklabels=2, vmin=1/n1 - 0.05, vmax=1/n1 + 0.05, cbar=False)
-plt.title("Shuffle Bias Matrix (Full Fisher–Yates Shuffle, 100 Elements, 1000 Iterations)")
+plt.title("Shuffle Bias Matrix (Full Fisher-Yates Shuffle, 60 Elements, 1000 Iterations)")
 plt.xlabel("Final Position (j)")
 plt.ylabel("Original Value (i)")
 plt.tight_layout()
 plt.show()
 
 # Plot 2: First 10 elements shuffled out of 50 total
-n2 = 50
-k = 10
-trials2 = 1000
-counts2 = np.zeros((n2, n2))
+# n2 = 60
+# chunk_size = 5
+# trials2 = 1000
+# counts2 = np.zeros((n2, n2))
 
-for _ in range(trials2):
-    arr = list(range(n2))
-    for i in range(k - 1, 0, -1):
-        j = np.random.randint(0, i + 1)
-        arr[i], arr[j] = arr[j], arr[i]
-    for pos, val in enumerate(arr):
-        counts2[val, pos] += 1
+# for _ in range(trials2):
+#     data = list(range(n2))
+#     for start in range(0, n2, chunk_size):
+#         end = min(start + chunk_size, n2)
+#         chunk = data[start:end]
+#         # Perform Fisher-Yates shuffle within chunk
+#         for i in range(len(chunk) - 1, 0, -1):
+#             j = np.random.randint(0, i + 1)
+#             chunk[i], chunk[j] = chunk[j], chunk[i]
+#         data[start:end] = chunk
 
-observed2 = counts2 / trials2
-expected2 = np.full_like(observed2, 1 / n2)
-diff2 = observed2 - expected2
+#     # Update counts matrix
+#     for final_pos, original_val in enumerate(data):
+#         counts2[original_val, final_pos] += 1
 
-plt.figure(figsize=(10, 10))
-sns.heatmap(diff2, cmap="RdYlGn", vmin=1/n2 - 0.2, vmax=1/n2 + 0.2, cbar=False)
-plt.title("Shuffle Bias Matrix (First chunk (10 Elements) Shuffled vs Global Uniform Expectation)")
-plt.xlabel("Final Position (j)")
-plt.ylabel("Original Index (i)")
-plt.tight_layout()
-plt.show()
+# # Normalize
+# normalized2 = counts2 / trials2
+# expected_uniform2 = np.full_like(normalized2, 1/n2)
+# bias2 = normalized2 - expected_uniform2
+
+# # Plot
+# plt.figure(figsize=(10, 10))
+# sns.heatmap(bias2, cmap="RdYlGn", square=True, vmin=-0.015, vmax=0.015 + 0.2, cbar=False)
+# plt.title(f"Shuffle Bias Matrix (Chunked Fisher-Yates, {n2} elements, chunk size {chunk_size})")
+# plt.xlabel("Final Position (j)")
+# plt.ylabel("Original Value (i)")
+# plt.tight_layout()
+# plt.show()

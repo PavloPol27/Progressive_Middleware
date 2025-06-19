@@ -20,6 +20,8 @@ dependencies = [
     "uvicorn (>=0.34.2,<0.35.0)"
 ]
 
+[tool.poetry]
+package-mode = false
 
 [build-system]
 requires = ["poetry-core>=2.0.0,<3.0.0"]

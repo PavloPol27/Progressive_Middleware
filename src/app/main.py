@@ -13,8 +13,8 @@ app.include_router(stream.router) # adding /stream router to the application
 #      -d '{"url": "https://www.aviz.fr/nyc-taxi/green_tripdata_2016-11.csv.bz2", "seed": 42}' \
 #      --output streamed.arrow
 #or
-#$body = @{ url = "https://www.aviz.fr/nyc-taxi/green_tripdata_2016-11.csv.bz2", seed = 42 } | ConvertTo-Json
-#Invoke-WebRequest -Uri "http://127.0.0.1:8000/stream" `
+# $body = @{ url = "https://www.aviz.fr/nyc-taxi/green_tripdata*.csv.bz2", seed = 42 } | ConvertTo-Json
+# Invoke-WebRequest -Uri "http://127.0.0.1:8000/stream" `
 #     -Method POST `
 #     -ContentType "application/json" `
 #     -Body $body `
