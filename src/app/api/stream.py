@@ -64,7 +64,7 @@ async def stream_arrow_chunks(url: HttpUrl, seed: Optional[int] = None):
                     logger.info(f"Time to First Block: {ttfb:.2f} seconds")
                     first_chunk_sent = True
 
-                logger.info(f"Sending chunk with {chunk.shape[0]} rows")
+                # logger.info(f"Sending chunk with {chunk.shape[0]} rows")
                 yield sink.read()
             except Exception as e:
                 logger.error(f"Failed to process chunk: {e}")
