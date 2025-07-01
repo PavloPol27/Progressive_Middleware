@@ -107,71 +107,71 @@ class ProgressiveMiddleware:
         # 2) Should I do the following, or there can be another strategies to pick the initial block size?
         # 3) What is the desired latency to pick the size of the block?
 
-        MIN_PROBE = 32 * 1024 # 32 KB
-        MAX_PROBE =  1 * 1024**2 # 1 MB
-        MIN_SAMPLE_ROWS = 10 # don't know about this
-        probe_bytes = MIN_PROBE
-        total_probe_time = 0
-        decompressor = bz2.BZ2Decompressor()
+        # MIN_PROBE = 32 * 1024 # 32 KB
+        # MAX_PROBE =  1 * 1024**2 # 1 MB
+        # MIN_SAMPLE_ROWS = 10 # don't know about this
+        # probe_bytes = MIN_PROBE
+        # total_probe_time = 0
+        # decompressor = bz2.BZ2Decompressor()
 
-        # cycle to pick the optimal block size for the first chunk (to think if necessary)
-        # there is no check if all the types are infered here, so what should be done instead?
-        while True:
-            t_sample_start = time.perf_counter()
-            # reads sample bytes from the file
-            decompressed = await asyncio.to_thread(first_file_like_object.read, probe_bytes)
-            t_sample_end = time.perf_counter()
-            total_probe_time += t_sample_end - t_sample_start
-            logger.info(f"Fetched {probe_bytes} bytes in {t_sample_end - t_sample_start:.3f}s")
+        # # cycle to pick the optimal block size for the first chunk (to think if necessary)
+        # # there is no check if all the types are infered here, so what should be done instead?
+        # while True:
+        #     t_sample_start = time.perf_counter()
+        #     # reads sample bytes from the file
+        #     decompressed = await asyncio.to_thread(first_file_like_object.read, probe_bytes)
+        #     t_sample_end = time.perf_counter()
+        #     total_probe_time += t_sample_end - t_sample_start
+        #     logger.info(f"Fetched {probe_bytes} bytes in {t_sample_end - t_sample_start:.3f}s")
 
-            # streaming decompression
-            try:
-                text = decompressed.decode("utf8", errors="ignore")
-            except Exception as e:
-                logger.warning(f"Decompression failed: {e}")
-                text = ""
-                break
+        #     # streaming decompression
+        #     try:
+        #         text = decompressed.decode("utf8", errors="ignore")
+        #     except Exception as e:
+        #         logger.warning(f"Decompression failed: {e}")
+        #         text = ""
+        #         break
             
-            # get header and the remaining rows
-            lines = text.split("\n")
-            header, sample_rows = lines[0], lines[1:]
+        #     # get header and the remaining rows
+        #     lines = text.split("\n")
+        #     header, sample_rows = lines[0], lines[1:]
 
-            # does not consider incomplete last line
-            if not text.endswith("\n"):
-                sample_rows = sample_rows[:-1]
+        #     # does not consider incomplete last line
+        #     if not text.endswith("\n"):
+        #         sample_rows = sample_rows[:-1]
 
-            num_rows = len(sample_rows)
+        #     num_rows = len(sample_rows)
 
-            # compares current values of number of rows and probe bytes with static variables
-            if num_rows >= MIN_SAMPLE_ROWS or probe_bytes >= MAX_PROBE:
-                logger.info(f"Got {num_rows} complete sample rows")
-                break
+        #     # compares current values of number of rows and probe bytes with static variables
+        #     if num_rows >= MIN_SAMPLE_ROWS or probe_bytes >= MAX_PROBE:
+        #         logger.info(f"Got {num_rows} complete sample rows")
+        #         break
 
-            # doubling the probe and trying again if no break
-            probe_bytes = min(probe_bytes * 2, MAX_PROBE)
-            logger.info(f"Retrying with probe size: {probe_bytes} bytes")
+        #     # doubling the probe and trying again if no break
+        #     probe_bytes = min(probe_bytes * 2, MAX_PROBE)
+        #     logger.info(f"Retrying with probe size: {probe_bytes} bytes")
 
-        # average row size
-        avg_row_bytes = sum(len(r) for r in sample_rows) / max(num_rows, 1)
+        # # average row size
+        # avg_row_bytes = sum(len(r) for r in sample_rows) / max(num_rows, 1)
 
-        # measures the signal of probe processing
-        if total_probe_time > 0:
-            measured_signal = len(decompressed) / total_probe_time  # bytes downloaded / time taken in seconds
-        else:
-            measured_signal = 1_000_000  # fallback to a large bandwidth to avoid division by zero
+        # # measures the signal of probe processing
+        # if total_probe_time > 0:
+        #     measured_signal = len(decompressed) / total_probe_time  # bytes downloaded / time taken in seconds
+        # else:
+        #     measured_signal = 1_000_000  # fallback to a large bandwidth to avoid division by zero
 
-        block_size_with_latency = measured_signal * latency
-        block_size_rows = avg_row_bytes * MIN_SAMPLE_ROWS
+        # block_size_with_latency = measured_signal * latency
+        # block_size_rows = avg_row_bytes * MIN_SAMPLE_ROWS
 
-        def clamp(val, min_val, max_val):
-            return max(min_val, min(val, max_val))
+        # def clamp(val, min_val, max_val):
+        #     return max(min_val, min(val, max_val))
 
-        final_block_size = int(clamp(max(block_size_with_latency, block_size_rows), MIN_PROBE, MAX_PROBE))
+        final_block_size = 1_000_000
         logger.info(f"Final block size for first chunk: {final_block_size} bytes")
 
         # ---STEP 4---
         # rewind the stream to start reading with pyarrow reader from byte 0
-        await asyncio.to_thread(first_file_like_object.seek, 0)
+        # await asyncio.to_thread(first_file_like_object.seek, 0)
 
         # set parameters to read the first block using pyarrow reader
         read_params_first_file = pa_csv.ReadOptions(
@@ -198,20 +198,7 @@ class ProgressiveMiddleware:
         schema = first_chunk.schema
         t_reader_end = time.perf_counter()
         logger.info(f"Reader created in {t_reader_end - t_reader_start:.3f}s for file: {file_url}")
-        # logger.debug(f"Full schema:\n{schema}")
-        return schema, first_chunk, final_block_size
-
-    async def _open_reader_and_record_time(
-        self, file_obj, idx, read_opts, parse_opts, convert_opts, reader_times, t0
-    ):
-        """Opens a reader, records its init time, and returns it."""
-        f = await asyncio.to_thread(file_obj.open)
-        reader = await asyncio.to_thread(
-            pa_csv.open_csv, f, read_opts, parse_opts, convert_opts
-        )
-        reader_times[idx] = time.perf_counter() - self._stream_start
-        return reader
-
+        return schema, first_chunk, final_block_size, reader
 
     async def _init_and_start_reader(self, file_obj, idx, read_opts, parse_opts, convert_opts,
         queue, chunk_counter, reader_times):
@@ -275,7 +262,6 @@ class ProgressiveMiddleware:
             chunk_counter[idx] += 1
             await queue.put(batch)
 
-
     async def stream_chunks_async(self, queue: asyncio.Queue):
         """
         Asynchronously streams Arrow chunks from remote CSV files, shuffles them,
@@ -293,15 +279,18 @@ class ProgressiveMiddleware:
                 random.seed(self.seed)
             # shuffling files globally right after accessing them remotely
             random.shuffle(glob_files)
-            sample_files = glob_files[:5]
+            sample_files = glob_files[:6]
+            # send to the consumer the total number of files (required for latency picking)
+            await queue.put(("__metadata__", {"num_readers": len(sample_files)}))
 
             # ---STEP 2---
             # processing first file to obtain the schema part and the first chunk
             stream_start = time.perf_counter()
-            schema, first_chunk, block_size = await self.first_file_processing(sample_files[0])
-            await queue.put(first_chunk) # first reader’s chunk put in the queue
+            schema, first_chunk, block_size, first_reader = await self.first_file_processing(sample_files[0])
+            await queue.put((0, first_chunk)) # first reader’s chunk put in the queue
             chunk_counter = defaultdict(int)
             reader_times  = {0: 0.0}
+            bytes_sent = defaultdict(int)
             chunk_counter[0] = 1
             logger.info(f"Schema information {schema}, first chunk size: {len(first_chunk)}")
             
@@ -329,99 +318,76 @@ class ProgressiveMiddleware:
             for name, dtype in zip(schema_names, schema_types):
                 if name == "Ehail_fee":
                     column_types[name] = pa.float64()
-                elif isinstance(dtype, pa.IntegerType):
+                elif pa.types.is_integer(dtype):
                     column_types[name] = pa.float64()
                 else:
                     column_types[name] = dtype
 
             convert_opts = pa_csv.ConvertOptions(column_types=column_types)
             # ReadOptions using the same block_size as in the first block
-            read_opts = pa_csv.ReadOptions(skip_rows=1, use_threads=True, block_size=block_size)
+            read_opts = pa_csv.ReadOptions(skip_rows=1, use_threads=True, block_size=1 * 1024 * 1024)
             # ParseOptions to determine the parsing details
             parse_opts = pa_csv.ParseOptions(
                 delimiter=",", quote_char='"', double_quote=True, newlines_in_values=False
             )
 
             #---Step 5---
-            # launches all init+stream tasks in parallel, pipelined
-            # build readers in parallel and record init times
-            readers = []
-            init_tasks = []
-            for idx, fo in enumerate(file_objs):
-                t0 = time.perf_counter()
-                init_tasks.append(
-                    asyncio.create_task(
-                        self._open_reader_and_record_time(
-                            fo, idx, read_opts, parse_opts, convert_opts, reader_times, t0
-                        )
-                    )
-                )
-            # wait for all readers to finish opening
-            readers = await asyncio.gather(*init_tasks)
+            # launches init+stream tasks for all readers in parallel
+            # puts first chunks from all readers in the queue as soon as they are created
+            # waits until all the readers send exactly one chunk
 
-            # now we have a list of readers [reader1, reader2, …]
-            # build a deque of indices so we can round-robin
-            rdr_ids = deque(range(len(readers)))   # 0 to N-1
+            readers = {0: first_reader}
+            reader_times = {}
+            chunk_counts = defaultdict(int)
 
-            # fetch *one* batch per reader in turn, until 20s expire or none left
-            while rdr_ids and (time.perf_counter() - self._stream_start < 20.0):
-                i = rdr_ids.popleft()
-                reader = readers[i]
-                # fetch exactly one batch
-                batch = await asyncio.to_thread(reader.read_next_batch)
+            # function to start the reader for all the files (except the first one)
+            async def _open_and_read_initial(file_obj, rid):
+                f = await asyncio.to_thread(file_obj.open)
+                reader = await asyncio.to_thread(pa_csv.open_csv, f, read_opts, parse_opts, convert_opts)
+                t_ready = time.perf_counter() - stream_start
+                chunk = await asyncio.to_thread(reader.read_next_batch)
+                return rid, reader, chunk, t_ready
+
+            # launching all tasks at once
+            tasks = {
+                asyncio.create_task(_open_and_read_initial(fo, rid))
+                for rid, fo in enumerate(file_objs)
+            }
+
+            # as soon as task is done for any reader, puts chunk in the queue
+            def _on_first_ready(task: asyncio.Task):
+                rid, reader, chunk, t_ready = task.result()
+                readers[rid+1]      = reader
+                reader_times[rid+1] = t_ready
+                if chunk.num_rows:
+                    chunk_counts[rid+1] += 1
+                    chunk_size = chunk.nbytes  # PyArrow RecordBatch property
+                    bytes_sent[rid] += chunk_size
+                    queue.put_nowait((rid+1, shuffle_arrow_batch(chunk)))
+                logger.info(f"Reader#{rid+1} first-chunk ready at {t_ready:.3f}s")
+
+            for t in tasks:
+                t.add_done_callback(_on_first_ready)
+            await asyncio.gather(*tasks)
+
+            # ---Step 6---
+            # when all the readers are created, continues sending chunks
+            # from each reader in a balanced way so that no readers involved 
+            # more than the others
+            deadline = stream_start + 120.0
+            rdr_ids = deque(sorted(readers.keys()))
+            while rdr_ids and time.perf_counter() < deadline:
+                rid = rdr_ids.popleft()
+                batch = await asyncio.to_thread(readers[rid].read_next_batch)
                 if batch.num_rows:
-                    chunk_counter[i+1] += 1
-                    await queue.put(batch)
-                    # put this reader back at the end of the queue
-                    rdr_ids.append(i)
-                # else EOF for this reader → it simply drops out
+                    chunk_counts[rid] += 1
+                    bytes_sent[rid]  += batch.nbytes
+                    await queue.put((rid, batch))
+                    rdr_ids.append(rid)
 
-            # signal that we’re done
-            await queue.put(None)
-
-            # log summary
-            total = time.perf_counter() - self._stream_start
-            logger.info(f"Streaming stopped after {total:.3f}s")
-            for idx, t in sorted(reader_times.items()):
-                logger.info(f"Reader #{idx} initialized at {t:.3f}s")
-            for idx, cnt in sorted(chunk_counter.items()):
-                logger.info(f"Reader #{idx} sent {cnt} batches")
-            # t2_reader_start = time.perf_counter()
-            # reader_tasks = [
-            #     asyncio.create_task(self.initialize_reader(file_obj, convert_opts))
-            #     for file_obj in file_objs
-            # ]
-            # t2_reader_end = time.perf_counter()
-            # logger.info(f"Created {len(reader_tasks)} readers in {t2_reader_end - t2_reader_start:.3f} sec")
-            # reader_id = 0
-            # readers = []
-            # for idx, task in enumerate(asyncio.as_completed(reader_tasks)):
-            #     try:
-            #         reader = await task
-            #         readers.append(reader)
-            #         async def read_chunks_loop(r, file_idx):
-            #             while True:
-            #                 batch = await asyncio.to_thread(r.read_next_batch)
-            #                 if batch.num_rows == 0:
-            #                     break
-            #                 chunk_counter[file_idx] += 1
-            #                 await queue.put(batch)
-            #                 logger.info(
-            #                     f"File {file_idx}: sent chunk #{chunk_counter[file_idx]}"
-            #                 )
-            #         asyncio.create_task(read_chunks_loop(reader, idx))
-            #     except Exception as e:
-            #         logger.error(f"Failed to initialize reader {idx}: {e}")
-            #     reader_id += 1
-            # t5 = time.perf_counter()
-            # logger.info(f"Initialized {len(readers)} Arrow readers in {t5 - t4:.3f} sec")
-
-            # logger.info("Chunks passed to client before last reader finished:")
-            # for idx, count in chunk_counter.items():
-            #     logger.info(f"File {idx}: {count} chunks")
         except Exception as e:
             logger.error(f"Error in stream_chunks_async: {e}")
         finally:
-            # signal that no more chunks to process
-            # await queue.put(None)
-            logger.info("Producer finished the work")
+            logger.info(f"Bytes sent so far: {bytes_sent}")
+            total = time.perf_counter() - stream_start
+            logger.info(f"Producer done in {total:.3f}s")
