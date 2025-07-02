@@ -36,25 +36,26 @@ class ProgressiveMiddleware:
     Middleware for progressively streaming and shuffling remote CSV files.
 
     This class:
-    - Streams compressed CSV files from remote HTTP/HTTPS sources using fsspec.
-    - Decompresses `.bz2`-compressed files in memory.
-    - Reads the files in Arrow-compatible format chunks (RecordBatches).
-    - Shuffles each chunk locally.
-    - Sends each chunk to an asynchronous consumer using an asyncio.Queue.
+    - discovers and opens multiple remote CSV files matching a URL pattern.
+    - opens and decompresses `.bz2`-compressed files.
+    - reads data in Arrow RecordBatch chunks using PyArrow CSV reader.
+    - infers schema from the first file and enforces it on others.
+    - shuffles each chunk locally.
+    - sends shuffled chunks asynchronously through an asyncio.Queue for consumption.
 
     Attributes:
         base_url (str): HTTP/HTTPS URL or glob pattern of remote CSV file(s).
-        fs (fsspec.AbstractFileSystem): Filesystem for remote access.
-        seed (Optional[int]): For reproducibility.
+        fs (fsspec.AbstractFileSystem): filesystem for remote access.
+        seed (Optional[int]): for reproducibility.
     """
 
     def __init__(self, base_url: str, seed: Optional[int] = None) -> None:
         """
-        Initializes the ProgressiveMiddleware with the target remote URL pattern.
+        Initializes the ProgressiveMiddleware with URL pattern and optional seed.
 
         Args:
-            base_url (str): Remote URL or glob pattern to locate one or more CSV files.
-            seed (Optional[int]): Seed for shuffling, if specified.
+            base_url (str): remote URL or glob pattern to locate one or more CSV files.
+            seed (Optional[int]): seed for shuffling, if specified.
         """
         self.base_url = base_url
         self.fs = fsspec.filesystem("http")
@@ -63,13 +64,47 @@ class ProgressiveMiddleware:
     def __repr__(self) -> str:
         """
         Returns a string representation of the middleware instance.
-
-        Returns:
-            str: A string showing the base URL
         """
         return f"<ProgressiveMiddleware url={self.base_url}>"
 
-    async def first_file_processing(self, file_url: str, latency: float = 0.5) -> tuple:
+    def _make_read_options(self, block_size: int, skip_rows: int = 0) -> pa_csv.ReadOptions:
+        """
+        Creates ReadOptions for the Arrow CSV reader with given block size and skip_rows.
+        """
+        return pa_csv.ReadOptions(
+            use_threads=True,
+            block_size=block_size,
+            skip_rows=skip_rows
+        )
+
+    def _make_parse_options(self) -> pa_csv.ParseOptions:
+        """
+        Create ParseOptions for the Arrow CSV reader.
+        """
+        return pa_csv.ParseOptions(
+            delimiter=",",
+            quote_char='"',
+            double_quote=True,
+            newlines_in_values=False
+        )
+
+    async def first_file_processing(
+            self,
+            file_url: str, 
+            block_size: int
+        ) -> tuple[pa.Schema, pa.RecordBatch, int, pa_csv.CSVStreamingReader]:
+
+        """
+        Processes the first file: opens, infers schema, and reads first batch.
+
+        Args:
+            file_url (str): URL of the first CSV file.
+            block_size: size of the first chunk to infer the schema
+
+        Returns:
+            Tuple containing schema, first chunk, block size, and reader instance.
+        """
+
         # ---STEP 1---
         # opening (synchronous) first file lazily (do not actually open it, just the info how to open it later)
         # into OpenFile bytes streaming format 
@@ -92,180 +127,36 @@ class ProgressiveMiddleware:
         t2_end = time.perf_counter()
         logger.info(f"Opened the stream for the first file and established a TCP connection in {t2_end - t2_start:.3f} sec")
 
-
-        # ---STEP 3--- Posible Solutions to Schema Inference
-        # A) Getting Metadata (using same link, but searching for schema.json file)
-        # B) If no schema.json, then use some API to look for the schema for a given dataset (may be time consuming) (???)
-        # C) If no schema found in the API, read a small probe by picking the optimal block size (32 KB by default (decide the best size)) 
-        # D) 32 KB may not be enough just to read the header and first few lines (NewYork Taxi -> 201 rows) because
-        # I may lose important imformation: (a) the number of columns is large so it may not be sufficient to read the rows and infer the types;
-        # (b) a small number of record samples to measure available types(some have type(int) after 10 rows and after 200 rows it changes to float);
-        # (c) not enough rows to determine the type for the column (Ehail_fee even after 13000 rows is still of type 'None', but in other files it may appear earlier)
-
-        # Questions to the team: 
-        # 1) Should I focus on this now, or there are more important tasks to do? 
-        # 2) Should I do the following, or there can be another strategies to pick the initial block size?
-        # 3) What is the desired latency to pick the size of the block?
-
-        # MIN_PROBE = 32 * 1024 # 32 KB
-        # MAX_PROBE =  1 * 1024**2 # 1 MB
-        # MIN_SAMPLE_ROWS = 10 # don't know about this
-        # probe_bytes = MIN_PROBE
-        # total_probe_time = 0
-        # decompressor = bz2.BZ2Decompressor()
-
-        # # cycle to pick the optimal block size for the first chunk (to think if necessary)
-        # # there is no check if all the types are infered here, so what should be done instead?
-        # while True:
-        #     t_sample_start = time.perf_counter()
-        #     # reads sample bytes from the file
-        #     decompressed = await asyncio.to_thread(first_file_like_object.read, probe_bytes)
-        #     t_sample_end = time.perf_counter()
-        #     total_probe_time += t_sample_end - t_sample_start
-        #     logger.info(f"Fetched {probe_bytes} bytes in {t_sample_end - t_sample_start:.3f}s")
-
-        #     # streaming decompression
-        #     try:
-        #         text = decompressed.decode("utf8", errors="ignore")
-        #     except Exception as e:
-        #         logger.warning(f"Decompression failed: {e}")
-        #         text = ""
-        #         break
-            
-        #     # get header and the remaining rows
-        #     lines = text.split("\n")
-        #     header, sample_rows = lines[0], lines[1:]
-
-        #     # does not consider incomplete last line
-        #     if not text.endswith("\n"):
-        #         sample_rows = sample_rows[:-1]
-
-        #     num_rows = len(sample_rows)
-
-        #     # compares current values of number of rows and probe bytes with static variables
-        #     if num_rows >= MIN_SAMPLE_ROWS or probe_bytes >= MAX_PROBE:
-        #         logger.info(f"Got {num_rows} complete sample rows")
-        #         break
-
-        #     # doubling the probe and trying again if no break
-        #     probe_bytes = min(probe_bytes * 2, MAX_PROBE)
-        #     logger.info(f"Retrying with probe size: {probe_bytes} bytes")
-
-        # # average row size
-        # avg_row_bytes = sum(len(r) for r in sample_rows) / max(num_rows, 1)
-
-        # # measures the signal of probe processing
-        # if total_probe_time > 0:
-        #     measured_signal = len(decompressed) / total_probe_time  # bytes downloaded / time taken in seconds
-        # else:
-        #     measured_signal = 1_000_000  # fallback to a large bandwidth to avoid division by zero
-
-        # block_size_with_latency = measured_signal * latency
-        # block_size_rows = avg_row_bytes * MIN_SAMPLE_ROWS
-
-        # def clamp(val, min_val, max_val):
-        #     return max(min_val, min(val, max_val))
-
-        final_block_size = 1_000_000
-        logger.info(f"Final block size for first chunk: {final_block_size} bytes")
+        # ---STEP 3---
+        # set parameters to read the first block using pyarrow reader
+        read_opts_first_file = self._make_read_options(block_size)
+        parse_opts_first_file = self._make_parse_options()
 
         # ---STEP 4---
-        # rewind the stream to start reading with pyarrow reader from byte 0
-        # await asyncio.to_thread(first_file_like_object.seek, 0)
-
-        # set parameters to read the first block using pyarrow reader
-        read_params_first_file = pa_csv.ReadOptions(
-            use_threads=True,
-            block_size=final_block_size
-        )
-        parse_opts_first_file = pa_csv.ParseOptions(
-            delimiter=",",
-            quote_char='"',
-            double_quote=True,
-            newlines_in_values=False
-        )
-
-        # ---STEP 5---
         # initialization of first reader and retrieving schema + first chunk
         t_reader_start = time.perf_counter()
         reader = await asyncio.to_thread(
             pa_csv.open_csv,
             first_file_like_object,
-            read_options=read_params_first_file,
+            read_options=read_opts_first_file,
             parse_options=parse_opts_first_file,
         )
         first_chunk = await asyncio.to_thread(reader.read_next_batch)
         schema = first_chunk.schema
         t_reader_end = time.perf_counter()
         logger.info(f"Reader created in {t_reader_end - t_reader_start:.3f}s for file: {file_url}")
-        return schema, first_chunk, final_block_size, reader
+        return schema, first_chunk, reader
 
-    async def _init_and_start_reader(self, file_obj, idx, read_opts, parse_opts, convert_opts,
-        queue, chunk_counter, reader_times):
-        """Opens, builds reader, records init time, then loops fetching batches until 20s."""
-        # 1) open + build reader
-        f = await asyncio.to_thread(file_obj.open)
-        reader = await asyncio.to_thread(
-            pa_csv.open_csv, f, read_opts, parse_opts, convert_opts
-        )
-        # record init time
-        reader_times[idx] = time.perf_counter() - self._stream_start
-
-        # 2) now fetch batches until timeout or EOF
-        current_block_size = initial_block_size
-        target_latency = 0.5  # seconds you’d like each batch to take
-        MIN_BLOCK = 4 * 1024   # 4 KB
-        MAX_BLOCK = 1 * 1024**2  # 1 MB
-        recent_tp = []  # sliding list of past throughputs
-
-        while True:
-            if time.perf_counter() - self._stream_start >= 20.0:
-                break
-
-            # 1) measure network + decompression + parse times together
-            t0 = time.perf_counter()
-            # read_next_batch does internal I/O+decompress+parse; we break it out:
-            # (a) read raw bytes
-            t_net0 = time.perf_counter()
-            raw_bytes = await asyncio.to_thread(reader._source.read, current_block_size)
-            t_net1 = time.perf_counter()
-
-            # (b) decompress & parse via pyarrow
-            t_cpu0 = time.perf_counter()
-            table = await asyncio.to_thread(
-                pa_csv.read_csv,
-                io.BytesIO(raw_bytes),
-                pa_csv.ReadOptions(use_threads=False),
-                pa_csv.ParseOptions(delimiter=",")
-            )
-            t_cpu1 = time.perf_counter()
-
-            # build a RecordBatch
-            batch = table.to_batches()[0]
-            if batch.num_rows == 0:
-                break
-
-            # 2) compute throughputs
-            net_tp = len(raw_bytes) / (t_net1 - t_net0)              # bytes/sec
-            cpu_tp = len(raw_bytes) / (t_cpu1 - t_cpu0)              # bytes/sec
-            sustainable_tp = min(net_tp, cpu_tp)
-            recent_tp.append(sustainable_tp)
-            if len(recent_tp) > 5:
-                recent_tp.pop(0)
-
-            # 3) update block size for next iteration
-            avg_tp = sum(recent_tp) / len(recent_tp)
-            new_block = int(target_latency * avg_tp)
-            current_block_size = max(MIN_BLOCK, min(MAX_BLOCK, new_block))
-
-            # 4) enqueue and count
-            chunk_counter[idx] += 1
-            await queue.put(batch)
-
-    async def stream_chunks_async(self, queue: asyncio.Queue):
+    async def stream_chunks_async(self, queue: asyncio.Queue) -> None:
         """
-        Asynchronously streams Arrow chunks from remote CSV files, shuffles them,
-        and sends them into an asyncio queue for consumer to process.
+        This method:
+        - discovers matching remote CSV files.
+        - shuffles their order for initial load balancing.
+        - opens the first file to infer schema and send its first chunk.
+        - launches parallel tasks to open and send first chunks of other files.
+        - after all readers are initialized, loops in a balanced way over them to
+            read next batches without overloading any reader.
+        - pushes each chunk into the given asyncio.Queue for the consumer.
 
         Args:
             queue (asyncio.Queue): Queue to push shuffled Arrow RecordBatches to.
@@ -285,14 +176,15 @@ class ProgressiveMiddleware:
 
             # ---STEP 2---
             # processing first file to obtain the schema part and the first chunk
+            block_size = 1_000_000 #big enough to infer the columns and coressonding types
             stream_start = time.perf_counter()
-            schema, first_chunk, block_size, first_reader = await self.first_file_processing(sample_files[0])
+            schema, first_chunk, first_reader = await self.first_file_processing(sample_files[0], block_size)
             await queue.put((0, first_chunk)) # first reader’s chunk put in the queue
             chunk_counter = defaultdict(int)
             reader_times  = {0: 0.0}
             bytes_sent = defaultdict(int)
             chunk_counter[0] = 1
-            logger.info(f"Schema information {schema}, first chunk size: {len(first_chunk)}")
+            # logger.info(f"Schema information {schema}, first chunk size: {len(first_chunk)}")
             
             # ---STEP 3---
             # wrap the remaining files
@@ -325,11 +217,8 @@ class ProgressiveMiddleware:
 
             convert_opts = pa_csv.ConvertOptions(column_types=column_types)
             # ReadOptions using the same block_size as in the first block
-            read_opts = pa_csv.ReadOptions(skip_rows=1, use_threads=True, block_size=1 * 1024 * 1024)
-            # ParseOptions to determine the parsing details
-            parse_opts = pa_csv.ParseOptions(
-                delimiter=",", quote_char='"', double_quote=True, newlines_in_values=False
-            )
+            read_opts = self._make_read_options(block_size, skip_rows=1)
+            parse_opts = self._make_parse_options()
 
             #---Step 5---
             # launches init+stream tasks for all readers in parallel
@@ -361,8 +250,7 @@ class ProgressiveMiddleware:
                 reader_times[rid+1] = t_ready
                 if chunk.num_rows:
                     chunk_counts[rid+1] += 1
-                    chunk_size = chunk.nbytes  # PyArrow RecordBatch property
-                    bytes_sent[rid] += chunk_size
+                    bytes_sent[rid] += chunk.nbytes
                     queue.put_nowait((rid+1, shuffle_arrow_batch(chunk)))
                 logger.info(f"Reader#{rid+1} first-chunk ready at {t_ready:.3f}s")
 
@@ -374,7 +262,7 @@ class ProgressiveMiddleware:
             # when all the readers are created, continues sending chunks
             # from each reader in a balanced way so that no readers involved 
             # more than the others
-            deadline = stream_start + 120.0
+            deadline = stream_start + 100.0
             rdr_ids = deque(sorted(readers.keys()))
             while rdr_ids and time.perf_counter() < deadline:
                 rid = rdr_ids.popleft()

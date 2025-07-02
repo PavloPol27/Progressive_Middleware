@@ -26,14 +26,19 @@ class StreamRequest(BaseModel):
     url: HttpUrl
     seed: Optional[int] = None
 
-def _serialize(batch):
+def _serialize(batch: pa.RecordBatch) -> bytes:
     """Serialize a RecordBatch into Arrow-IPC bytes."""
     sink = io.BytesIO()
     with ipc.RecordBatchStreamWriter(sink, batch.schema) as w:
         w.write_batch(batch)
     return sink.getvalue()
 
-def balanced_shuffle(buffer):
+def balanced_shuffle(
+        buffer: list[tuple[int, pa.RecordBatch]]
+    ) -> list[tuple[int, pa.RecordBatch]]:
+    """
+    Balances batches from multiple readers in a fair order.
+    """
     by_reader = defaultdict(deque)
     for rid, batch in buffer:
         by_reader[rid].append(batch)
@@ -53,7 +58,15 @@ def balanced_shuffle(buffer):
 
 async def stream_arrow_chunks(url: HttpUrl, seed: Optional[int] = None, latency: float = 20.0):
     """
-    Streams shuffled chunks of a remote CSV file as Arrow-IPC bytes, in windows of `latency` seconds.
+    Streams shuffled Arrow IPC bytes from remote CSV in time-windowed buffers.
+
+    Args:
+        url (HttpUrl): CSV file URL.
+        seed (Optional[int]): seed for reproducibility.
+        latency (float): window duration in seconds.
+
+    Yields:
+        bytes: serialized Arrow RecordBatch.
     """
     try:
         middleware = ProgressiveMiddleware(str(url), seed=seed)
