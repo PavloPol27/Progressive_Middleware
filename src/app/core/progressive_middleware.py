@@ -7,13 +7,33 @@ import pyarrow.csv as pa_csv
 import pyarrow as pa
 import numpy as np
 import time
-import io
 from collections import defaultdict
-import bz2
 from collections import deque
 
 # logger for tracking the flow
 logger = logging.getLogger(__name__)
+
+COLUMN_TYPES = {
+    "VendorID": pa.int64(),
+    "lpep_pickup_datetime": pa.timestamp("s"),
+    "Lpep_dropoff_datetime": pa.timestamp("s"),
+    "store_and_fwd_flag": pa.string(),
+    "RatecodeID": pa.int64(),
+    "PULocationID": pa.int64(),
+    "DOLocationID": pa.float64(),
+    "passenger_count": pa.float64(),
+    "trip_distance": pa.float64(),
+    "fare_amount": pa.float64(),
+    "extra": pa.float64(),
+    "mta_tax": pa.float64(),
+    "tip_amount": pa.float64(),
+    "tolls_amount": pa.float64(),
+    "ehail_fee": pa.float64(),
+    "improvement_surcharge": pa.float64(),
+    "total_amount": pa.float64(),
+    "payment_type": pa.float64(),
+    "trip_type": pa.float64(),
+}
 
 
 def shuffle_arrow_batch(batch: pa.RecordBatch) -> pa.RecordBatch:
@@ -67,14 +87,16 @@ class ProgressiveMiddleware:
         """
         return f"<ProgressiveMiddleware url={self.base_url}>"
 
-    def _make_read_options(self, block_size: int, skip_rows: int = 0) -> pa_csv.ReadOptions:
+    def _make_read_options(self, block_size: int, skip_rows: int=0) -> pa_csv.ReadOptions:
         """
         Creates ReadOptions for the Arrow CSV reader with given block size and skip_rows.
         """
         return pa_csv.ReadOptions(
             use_threads=True,
             block_size=block_size,
-            skip_rows=skip_rows
+            skip_rows=skip_rows,
+            # skip_rows_after_names=skip_rows_after_names,
+            # column_names=list(COLUMN_TYPES.keys()),
         )
 
     def _make_parse_options(self) -> pa_csv.ParseOptions:
@@ -88,12 +110,12 @@ class ProgressiveMiddleware:
             newlines_in_values=False
         )
 
-    async def first_file_processing(
-            self,
-            file_url: str, 
-            block_size: int
-        ) -> tuple[pa.Schema, pa.RecordBatch, int, pa_csv.CSVStreamingReader]:
-
+    async def process_first_file(
+        self,
+        file_url: str,
+        block_size: int,
+        # column_types: dict[str, pa.DataType] = COLUMN_TYPES
+    ) -> tuple[pa.Schema, pa.RecordBatch, pa_csv.CSVStreamingReader]:
         """
         Processes the first file: opens, infers schema, and reads first batch.
 
@@ -102,7 +124,7 @@ class ProgressiveMiddleware:
             block_size: size of the first chunk to infer the schema
 
         Returns:
-            Tuple containing schema, first chunk, block size, and reader instance.
+            Tuple containing schema, first chunk and the CSV reader instance.
         """
 
         # ---STEP 1---
@@ -129,6 +151,7 @@ class ProgressiveMiddleware:
 
         # ---STEP 3---
         # set parameters to read the first block using pyarrow reader
+        # convert_opts = pa_csv.ConvertOptions(column_types=column_types)
         read_opts_first_file = self._make_read_options(block_size)
         parse_opts_first_file = self._make_parse_options()
 
@@ -141,10 +164,25 @@ class ProgressiveMiddleware:
             read_options=read_opts_first_file,
             parse_options=parse_opts_first_file,
         )
+
         first_chunk = await asyncio.to_thread(reader.read_next_batch)
-        schema = first_chunk.schema
+        schema = reader.schema
         t_reader_end = time.perf_counter()
         logger.info(f"Reader created in {t_reader_end - t_reader_start:.3f}s for file: {file_url}")
+
+        # not correct way because it is hardcoded
+        # new_fields = []
+        # for field in schema:
+        #     if pa.types.is_integer(field.type) or (field.name == "Ehail_fee" and pa.types.is_null(field.type)):
+        #         # replace integer type (or null Ehail_fee) → float64
+        #         new_fields.append(pa.field(field.name, pa.float64()))
+        #     else:
+        #         new_fields.append(field)
+        # new_schema = pa.schema(new_fields)
+        # if new_schema != schema:
+        #     first_chunk = first_chunk.cast(new_schema)
+        #     schema = new_schema
+        logger.info(f"Schema inferred: {schema}")
         return schema, first_chunk, reader
 
     async def stream_chunks_async(self, queue: asyncio.Queue) -> None:
@@ -176,14 +214,13 @@ class ProgressiveMiddleware:
 
             # ---STEP 2---
             # processing first file to obtain the schema part and the first chunk
-            block_size = 1_000_000 #big enough to infer the columns and coressonding types
+            block_size = 1_000_000  # big enough to infer the columns and corresponding types
             stream_start = time.perf_counter()
-            schema, first_chunk, first_reader = await self.first_file_processing(sample_files[0], block_size)
-            await queue.put((0, first_chunk)) # first reader’s chunk put in the queue
-            chunk_counter = defaultdict(int)
-            reader_times  = {0: 0.0}
+            schema, first_chunk, first_reader = await self.process_first_file(sample_files[0], block_size)
+            await queue.put((0, shuffle_arrow_batch(first_chunk)))  # first reader’s chunk put in the queue
+            reader_times = {0: 0.0}
             bytes_sent = defaultdict(int)
-            chunk_counter[0] = 1
+            bytes_sent[0] += first_chunk.nbytes
             # logger.info(f"Schema information {schema}, first chunk size: {len(first_chunk)}")
             
             # ---STEP 3---
@@ -202,10 +239,14 @@ class ProgressiveMiddleware:
             # preparing parameters that will be used in reader creation
 
             # ConvertOptions to prepare the schema for readers
-            # after infered schema in first_file_processing:
+            # after infered schema in process_first_file:
+            # column_types = {}
+            # for name, dtype in zip(schema.names, schema.types):
+            #     column_types[name] = dtype
+
             schema_names = schema.names
             schema_types = schema.types
-            # not correct way because it is hardcoded
+
             column_types = {}
             for name, dtype in zip(schema_names, schema_types):
                 if name == "Ehail_fee":
@@ -216,7 +257,8 @@ class ProgressiveMiddleware:
                     column_types[name] = dtype
 
             convert_opts = pa_csv.ConvertOptions(column_types=column_types)
-            # ReadOptions using the same block_size as in the first block
+
+            # convert_opts = pa_csv.ConvertOptions(column_types=COLUMN_TYPES)
             read_opts = self._make_read_options(block_size, skip_rows=1)
             parse_opts = self._make_parse_options()
 
@@ -238,10 +280,10 @@ class ProgressiveMiddleware:
                 return rid, reader, chunk, t_ready
 
             # launching all tasks at once
-            tasks = {
+            tasks = [
                 asyncio.create_task(_open_and_read_initial(fo, rid))
                 for rid, fo in enumerate(file_objs)
-            }
+            ]
 
             # as soon as task is done for any reader, puts chunk in the queue
             def _on_first_ready(task: asyncio.Task):
@@ -250,7 +292,7 @@ class ProgressiveMiddleware:
                 reader_times[rid+1] = t_ready
                 if chunk.num_rows:
                     chunk_counts[rid+1] += 1
-                    bytes_sent[rid] += chunk.nbytes
+                    bytes_sent[rid + 1] += chunk.nbytes
                     queue.put_nowait((rid+1, shuffle_arrow_batch(chunk)))
                 logger.info(f"Reader#{rid+1} first-chunk ready at {t_ready:.3f}s")
 
@@ -262,15 +304,15 @@ class ProgressiveMiddleware:
             # when all the readers are created, continues sending chunks
             # from each reader in a balanced way so that no readers involved 
             # more than the others
-            deadline = stream_start + 100.0
+            deadline = stream_start + 4.0
             rdr_ids = deque(sorted(readers.keys()))
             while rdr_ids and time.perf_counter() < deadline:
                 rid = rdr_ids.popleft()
-                batch = await asyncio.to_thread(readers[rid].read_next_batch)
-                if batch.num_rows:
+                chunk = await asyncio.to_thread(readers[rid].read_next_batch)
+                if chunk.num_rows:
                     chunk_counts[rid] += 1
-                    bytes_sent[rid]  += batch.nbytes
-                    await queue.put((rid, batch))
+                    bytes_sent[rid]  += chunk.nbytes
+                    await queue.put((rid, chunk))
                     rdr_ids.append(rid)
 
         except Exception as e:
@@ -279,3 +321,4 @@ class ProgressiveMiddleware:
             logger.info(f"Bytes sent so far: {bytes_sent}")
             total = time.perf_counter() - stream_start
             logger.info(f"Producer done in {total:.3f}s")
+            await queue.put(None)
