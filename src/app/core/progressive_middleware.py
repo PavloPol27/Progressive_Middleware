@@ -145,7 +145,7 @@ class ProgressiveMiddleware:
         # moves the actual opening to the background thread in order not to stop the main event loop,
         # because first_file_wrapper.open is blocking operation
         t2_start = time.perf_counter()
-        first_file_like_object = await asyncio.to_thread(first_file_wrapper.open)
+        first_file_like_object = first_file_wrapper.open()
         t2_end = time.perf_counter()
         logger.info(f"Opened the stream for the first file and established a TCP connection in {t2_end - t2_start:.3f} sec")
 
@@ -158,14 +158,13 @@ class ProgressiveMiddleware:
         # ---STEP 4---
         # initialization of first reader and retrieving schema + first chunk
         t_reader_start = time.perf_counter()
-        reader = await asyncio.to_thread(
-            pa_csv.open_csv,
+        reader = pa_csv.open_csv(
             first_file_like_object,
             read_options=read_opts_first_file,
             parse_options=parse_opts_first_file,
         )
 
-        first_chunk = await asyncio.to_thread(reader.read_next_batch)
+        first_chunk = reader.read_next_batch()
         schema = reader.schema
         t_reader_end = time.perf_counter()
         logger.info(f"Reader created in {t_reader_end - t_reader_start:.3f}s for file: {file_url}")
@@ -182,7 +181,7 @@ class ProgressiveMiddleware:
         # if new_schema != schema:
         #     first_chunk = first_chunk.cast(new_schema)
         #     schema = new_schema
-        logger.info(f"Schema inferred: {schema}")
+        # logger.info(f"Schema inferred: {schema}")
         return schema, first_chunk, reader
 
     async def stream_chunks_async(self, queue: asyncio.Queue) -> None:
@@ -218,6 +217,7 @@ class ProgressiveMiddleware:
             stream_start = time.perf_counter()
             schema, first_chunk, first_reader = await self.process_first_file(sample_files[0], block_size)
             await queue.put((0, shuffle_arrow_batch(first_chunk)))  # first reader’s chunk put in the queue
+            await asyncio.sleep(0)
             reader_times = {0: 0.0}
             bytes_sent = defaultdict(int)
             bytes_sent[0] += first_chunk.nbytes
@@ -273,10 +273,10 @@ class ProgressiveMiddleware:
 
             # function to start the reader for all the files (except the first one)
             async def _open_and_read_initial(file_obj, rid):
-                f = await asyncio.to_thread(file_obj.open)
-                reader = await asyncio.to_thread(pa_csv.open_csv, f, read_opts, parse_opts, convert_opts)
+                f = file_obj.open()
+                reader = pa_csv.open_csv(f, read_opts, parse_opts, convert_opts)
                 t_ready = time.perf_counter() - stream_start
-                chunk = await asyncio.to_thread(reader.read_next_batch)
+                chunk = reader.read_next_batch()
                 return rid, reader, chunk, t_ready
 
             # launching all tasks at once
@@ -304,15 +304,16 @@ class ProgressiveMiddleware:
             # when all the readers are created, continues sending chunks
             # from each reader in a balanced way so that no readers involved 
             # more than the others
-            deadline = stream_start + 4.0
+            deadline = stream_start + 50.0
             rdr_ids = deque(sorted(readers.keys()))
             while rdr_ids and time.perf_counter() < deadline:
                 rid = rdr_ids.popleft()
-                chunk = await asyncio.to_thread(readers[rid].read_next_batch)
+                chunk = readers[rid].read_next_batch()
                 if chunk.num_rows:
                     chunk_counts[rid] += 1
                     bytes_sent[rid]  += chunk.nbytes
                     await queue.put((rid, chunk))
+                    await asyncio.sleep(0)
                     rdr_ids.append(rid)
 
         except Exception as e:

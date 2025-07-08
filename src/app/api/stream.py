@@ -2,7 +2,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, HttpUrl
 from typing import Optional
 from fastapi.responses import StreamingResponse
-from src.app.core.progressive_middleware import ProgressiveMiddleware
+from core.progressive_middleware import ProgressiveMiddleware
 import pyarrow as pa
 import pyarrow.ipc as ipc
 from collections import defaultdict
@@ -48,43 +48,43 @@ def _serialize(batch: pa.RecordBatch) -> bytes:
     return sink.getvalue()
 
 
-# def emit_window_bytes(
-#     buffer: list[tuple[int, pa.RecordBatch]],
-#     target_chunk_bytes: int
-# ) -> list[bytes]:
-#     """
-#     1) Concatenates all RecordBatches in buffer into one Table
-#     2) Permutes all rows
-#     3) Serializes entire Table into IPC bytes
-#     4) Splits that byte stream into slices of up to target_chunk_bytes
-#     """
-#     # picking the schema of the very first batch in this window
-#     ref_schema = buffer[0][1].schema
+def emit_window_bytes(
+    buffer: list[tuple[int, pa.RecordBatch]],
+    target_chunk_bytes: int
+) -> list[bytes]:
+    """
+    1) Concatenates all RecordBatches in buffer into one Table
+    2) Permutes all rows
+    3) Serializes entire Table into IPC bytes
+    4) Splits that byte stream into slices of up to target_chunk_bytes
+    """
+    # picking the schema of the very first batch in this window
+    ref_schema = buffer[0][1].schema
 
-#     # casts all batches in the buffer to that schema
-#     batches = [(rid, (batch if batch.schema.equals(ref_schema) else batch.cast(ref_schema)))
-#             for rid, batch in buffer]
+    # casts all batches in the buffer to that schema
+    batches = [(rid, (batch if batch.schema.equals(ref_schema) else batch.cast(ref_schema)))
+            for rid, batch in buffer]
 
-#     # building combined Table from RecordBatches
-#     table = pa.Table.from_batches([b for _, b in batches], schema=ref_schema)
+    # building combined Table from RecordBatches
+    table = pa.Table.from_batches([b for _, b in batches], schema=ref_schema)
 
-#     # shuffling rows inside the Table
-#     total_rows = table.num_rows
-#     perm = pa.array(np.random.permutation(total_rows), type=pa.int64())
-#     shuffled = table.take(perm)
+    # shuffling rows inside the Table
+    total_rows = table.num_rows
+    perm = pa.array(np.random.permutation(total_rows), type=pa.int64())
+    shuffled = table.take(perm)
 
-#     # serializing whole shuffled Table
-#     raw_byte_stream = _serialize_table(shuffled)
+    # serializing whole shuffled Table
+    raw_byte_stream = _serialize_table(shuffled)
 
-#     # choping into byte-sized chunks
-#     chunks = [
-#         raw_byte_stream[i : i + target_chunk_bytes]
-#         for i in range(0, len(raw_byte_stream), target_chunk_bytes)
-#     ]
-#     return chunks
+    # choping into byte-sized chunks
+    chunks = [
+        raw_byte_stream[i : i + target_chunk_bytes]
+        for i in range(0, len(raw_byte_stream), target_chunk_bytes)
+    ]
+    return chunks
 
 
-async def stream_arrow_chunks(url: HttpUrl, seed: Optional[int] = None, latency: float = 2.0):
+async def stream_arrow_chunks(url: HttpUrl, seed: Optional[int] = None, latency: float = 10.0):
     """
     Streams shuffled Arrow IPC bytes from remote CSV in time-windowed buffers.
 
@@ -112,7 +112,7 @@ async def stream_arrow_chunks(url: HttpUrl, seed: Optional[int] = None, latency:
 
         expected_reader_count = 0
         first_chunks_received = set()
-        short_latency = 1.0
+        short_latency = 5.0
         using_short_latency = False
 
 
@@ -125,12 +125,14 @@ async def stream_arrow_chunks(url: HttpUrl, seed: Optional[int] = None, latency:
             # for chunk in chunks:
             #     await out_q.put(chunk)
             # 1) shuffle in a thread
-            await asyncio.to_thread(random.shuffle, buf_copy)
+            random.shuffle(buf_copy)
+            await asyncio.sleep(0)
 
             # 2) serialize and push
             for rid, batch in buf_copy:
-                data = _serialize(batch)        # turn RecordBatch -> bytes
-                await out_q.put(data)
+                data = _serialize(batch) # turn RecordBatch -> bytes
+                # let other coros run
+                await asyncio.sleep(0)
 
         while True:
             # getting out anything ready in the out_q
