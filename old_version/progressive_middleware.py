@@ -304,7 +304,7 @@ class ProgressiveMiddleware:
             # when all the readers are created, continues sending chunks
             # from each reader in a balanced way so that no readers involved 
             # more than the others
-            deadline = stream_start + 50.0
+            deadline = stream_start + 10.0
             rdr_ids = deque(sorted(readers.keys()))
             while rdr_ids and time.perf_counter() < deadline:
                 rid = rdr_ids.popleft()

@@ -26,12 +26,46 @@ for _ in range(iterations1):
     for position, value in enumerate(shuffled):
         counts1[value - 1][position] += 1
 
-normalized1 = counts1 / iterations1
+M = counts1 / iterations1
 
-plt.figure(figsize=(12, 12))
-sns.heatmap(normalized1, cmap="RdYlGn", square=True,
-            xticklabels=2, yticklabels=2, vmin=1/n1 - 0.05, vmax=1/n1 + 0.05, cbar=False)
-plt.title("Shuffle Bias Matrix (Full Fisher-Yates Shuffle, 60 Elements, 1000 Iterations)")
+# Uniform reference U
+U = np.full((n1, n1), 1 / n1)
+
+# 1. Total Variation Distance (TVD)
+D_TVD = (1.0 / n1
+  * 0.5
+  * np.sum(np.abs(M - U))
+)
+Q = 1 - D_TVD
+
+# 2. Kolmogorov–Smirnov Distance (average over rows)
+D_KS_rows = []
+for i in range(n1):
+    empirical_cdf = np.cumsum(M[i])
+    uniform_cdf = np.cumsum(U[i])
+    D_KS_rows.append(np.max(np.abs(empirical_cdf - uniform_cdf)))
+D_KS = np.mean(D_KS_rows)
+
+# 3. Kullback–Leibler Divergence (average over rows)
+D_KL_rows = []
+for i in range(n1):
+    mask = M[i] > 0
+    D_KL_rows.append(np.sum(M[i, mask] * np.log(M[i, mask] / U[i, mask])))
+D_KL = np.mean(D_KL_rows)
+
+# Print results
+print(f"Total Variation Distance (D_TVD): {D_TVD:.6f}")
+print(f"Shuffle Quality Score (Q = 1 - D_TVD): {Q:.6f}")
+print(f"Average KS Distance (D_KS): {D_KS:.6f}, (Q = 1 - D_KS): {1 - D_KS:.6f}")
+print(f"Average KL Divergence (D_KL): {D_KL:.6f}")
+
+plt.figure(figsize=(8, 8))
+sns.heatmap(M, cmap="RdYlGn", square=True,
+            xticklabels=2, yticklabels=2, vmin=1/n1, vmax=1/n1, cbar=True, cbar_kws={
+        "shrink": 0.8,               # make it a bit smaller
+        "label": "Empirical Probability"  
+    })
+plt.title(f"Shuffle Bias Matrix (Full Fisher-Yates Shuffle, 60 Elements, {iterations1} Iterations)")
 plt.xlabel("Final Position (j)")
 plt.ylabel("Original Value (i)")
 plt.tight_layout()
