@@ -1,7 +1,7 @@
 import asyncio
 import uvicorn
 from fastapi import FastAPI
-from api import stream
+from .api import stream
 
 app = FastAPI() # defining FastAPI application
 app.include_router(stream.router) # adding /stream router to the application
@@ -24,13 +24,14 @@ if __name__ == "__main__":
     asyncio.run(main())
 
 # to launch the app
-# uvicorn src.app.main:app --reload
+# cd src/app
+# poetry run python main.py
 
 
 # to make a request
 # curl -X POST "http://127.0.0.1:8000/stream" \
 #      -H "Content-Type: application/json" \
-#      -d '{"url": "https://www.aviz.fr/nyc-taxi/green_tripdata_2016-11.csv.bz2", "seed": 42}' \
+#      -d '{"url": "https://www.aviz.fr/nyc-taxi/green_tripdata*.csv.bz2", "seed": 42}' \
 #      --output streamed.arrow
 #or
 # $body = @{ url = "https://www.aviz.fr/nyc-taxi/green_tripdata*.csv.bz2", seed = 42 } | ConvertTo-Json

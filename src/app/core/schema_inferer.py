@@ -38,7 +38,7 @@ class SchemaInferer:
         # initialization of TCP connection and sending
         # an HTTP GET request to open the stream
         t2 = time.perf_counter()
-        file_obj = wrapper.open()
+        file_obj = await asyncio.to_thread(wrapper.open)
         logger.info(f"Opened HTTP stream in {time.perf_counter() - t2:.3f}s")
 
         # ---STEP 3---

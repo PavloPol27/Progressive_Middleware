@@ -9,6 +9,7 @@ from typing import Dict, Tuple
 from .schema_inferer import SchemaInferer
 from .utils import shuffle_arrow_batch, set_read_options, set_parse_options
 import logging
+
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
@@ -99,14 +100,14 @@ class Middleware:
         """
         t0 = time.perf_counter()
         wrapper = fsspec.open(url, mode="rb", compression="bz2")
-        f = wrapper.open()
+        f = await asyncio.to_thread(wrapper.open)
         reader = pa_csv.open_csv(f, set_read_options(1_000_000, skip_rows=1), set_parse_options())
-        chunk = reader.read_next_batch()
+        chunk = await asyncio.to_thread(reader.read_next_batch)
         logger.info(f"Initialized reader {rid} in {time.perf_counter()-t0:.3f}s")
         return rid, reader, chunk
 
     async def stream_next_chunks(self, readers: Dict[int, pa_csv.CSVStreamingReader], 
-        queue: asyncio.Queue, deadline: float = 30.0) -> None:
+        queue: asyncio.Queue, deadline: float = 25.0) -> None:
         """
         Streams next chunks from all readers, until either:
         - all readers are exhausted, or
@@ -122,7 +123,8 @@ class Middleware:
             rid = ids.popleft()
             reader = readers[rid]
             try:
-                chunk = reader.read_next_batch()
+                # read_next_batch() is a blocking operation and needs to be put in another thread
+                chunk = await asyncio.to_thread(reader.read_next_batch)
             except StopIteration:
                 reader_done.add(rid)
                 continue

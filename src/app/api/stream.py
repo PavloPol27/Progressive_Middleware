@@ -29,10 +29,12 @@ async def stream_chunks(request: StreamRequest):
         streamer = ProgressiveStreamer(
             url=str(request.url),
             seed=request.seed,
-            latency=5.0,
-            short_latency=2.0,
+            latency=0.5,
+            short_latency=0.05,
             target_bytes=1_000_000
         )
+        # TO DO:
+        # replace StreamingResponse with web socket to handle real-time updates
         return StreamingResponse(
             streamer.stream(),
             media_type="application/vnd.apache.arrow.stream"
