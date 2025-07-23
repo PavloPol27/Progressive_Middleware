@@ -4,7 +4,7 @@ from pydantic import BaseModel, HttpUrl
 from typing import Optional
 import logging
 
-from core.progressive_streamer import ProgressiveStreamer
+from progressive_middleware.core.progressive_streamer import ProgressiveStreamer
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)

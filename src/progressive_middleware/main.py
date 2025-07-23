@@ -1,10 +1,10 @@
 import asyncio
 import uvicorn
 from fastapi import FastAPI
-from .api import stream
+from progressive_middleware.api.stream import router as stream_router
 
 app = FastAPI() # defining FastAPI application
-app.include_router(stream.router) # adding /stream router to the application
+app.include_router(stream_router) # adding /stream router to the application
 
 async def main():
     """
@@ -23,9 +23,10 @@ async def main():
 if __name__ == "__main__":
     asyncio.run(main())
 
-# to launch the app
-# cd src/app
-# poetry run python main.py
+# to launch the app you have to be in the progressive-middleware directory
+# and run the following command:
+
+# poetry run uvicorn progressive_middleware.main:app --host 0.0.0.0 --port 8000
 
 
 # to make a request

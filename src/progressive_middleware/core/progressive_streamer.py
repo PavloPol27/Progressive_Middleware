@@ -5,7 +5,7 @@ from collections import defaultdict
 from typing import AsyncIterator, Optional, Tuple, List
 
 from .middleware import Middleware
-from .buffer_serializer import BufferSerializer
+from .buffer_processor import BufferProcessor
 from .window_manager import WindowManager
 
 logger = logging.getLogger(__name__)
@@ -21,7 +21,7 @@ class ProgressiveStreamer:
         url: str,
         seed: Optional[int] = None,
         latency: float = 0.5,
-        short_latency: float = 0.03,
+        short_latency: float = 0.05,
         target_bytes: int = 1_000_000,
     ) -> None:
         self.url = url
@@ -64,11 +64,11 @@ class ProgressiveStreamer:
         """
         queue = asyncio.Queue(maxsize=10) # possible size to test
         middleware = Middleware(self.url, self.seed)
-        serializer = BufferSerializer(self.target_bytes)
+        buffer_processor = BufferProcessor(self.target_bytes)
         window_manager = WindowManager(self.latency, self.short_latency)
 
         # initialization of all readers (number of readers + first chunks)
-        expected_readers = await middleware.create_readers(queue)
+        expected_readers, unified_schema = await middleware.create_readers(queue)
         self._start_background_streaming_task(middleware, expected_readers, queue)
         first_chunks: set[int] = set()
         reader_chunks_total = defaultdict(int)
@@ -82,7 +82,9 @@ class ProgressiveStreamer:
                 # window expired
                 # shuffles the buffer and yield serialized chunks
                 batch_window = window_manager.on_window_expire()
-                for chunk in await serializer.process_window(batch_window):
+                for chunk in await buffer_processor.process_buffer(
+                    batch_window, unified_schema
+                ):
                     yield chunk
                 continue
 
@@ -96,26 +98,30 @@ class ProgressiveStreamer:
                 logger.info(f"{expected_readers} readers expected.")
                 continue
 
-            reader_id, batch = tag, payload
+            reader_id, chunk = tag, payload
             first_chunks.add(reader_id)
 
             # window_manager changes latency once all first chunks arrive
             window_manager.set_shorter_latency(first_chunks, expected_readers)
 
-            # buffers this batch in the current window
-            window_manager.add_batch_to_buffer(reader_id, batch)
+            # buffers this chunk in the current window
+            window_manager.add_batch_to_buffer(reader_id, chunk)
             reader_chunks_total[reader_id] += 1
 
             # if window expired, emits the buffer immediately
             if window_manager.is_expired():
                 batch_window = window_manager.on_window_expire()
-                for chunk in await serializer.process_window(batch_window):
+                for chunk in await buffer_processor.process_buffer(
+                    batch_window, unified_schema
+                ):
                     yield chunk
 
         # final emit after EOS
         if window_manager.has_batches():
             batch_window = window_manager.on_window_expire()
-            for chunk in await serializer.serialize_window(batch_window):
+            for chunk in await buffer_processor.process_buffer(
+                batch_window, unified_schema
+            ):
                 yield chunk
 
         logger.info("[STREAM] === FINAL TOTALS ===")

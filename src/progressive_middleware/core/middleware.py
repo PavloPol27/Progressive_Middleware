@@ -6,9 +6,13 @@ from typing import Optional
 import pyarrow.csv as pa_csv
 from collections import deque, defaultdict
 from typing import Dict, Tuple
-from .schema_inferer import SchemaInferer
-from .utils import shuffle_arrow_batch, set_read_options, set_parse_options
+import pyarrow as pa
 import logging
+
+from .schema_inferer import SchemaInferer
+from .utils import set_read_options, set_parse_options
+from .utils import select_schema_sample, shuffle_arrow_rows
+
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -39,6 +43,7 @@ class Middleware:
         self.seed = seed
         self.fs = fsspec.filesystem("http")
 
+
     async def create_readers(
             self,
             queue: asyncio.Queue
@@ -56,58 +61,90 @@ class Middleware:
         # ---STEP 1--- 
         # access all the files that match the glob pattern
         glob_files = self.fs.glob(self.base_url)
+        logger.info(f"Found {len(glob_files)} files matching the pattern: {self.base_url}")
+        valid_files = [
+            'https://www.aviz.fr/nyc-taxi/green_tripdata_2015-07.csv.bz2',
+            'https://www.aviz.fr/nyc-taxi/green_tripdata_2015-08.csv.bz2',
+            'https://www.aviz.fr/nyc-taxi/green_tripdata_2015-09.csv.bz2',
+            'https://www.aviz.fr/nyc-taxi/green_tripdata_2015-10.csv.bz2',
+            'https://www.aviz.fr/nyc-taxi/green_tripdata_2015-11.csv.bz2',
+            'https://www.aviz.fr/nyc-taxi/green_tripdata_2015-12.csv.bz2',
+            'https://www.aviz.fr/nyc-taxi/green_tripdata_2016-01.csv.bz2',
+            'https://www.aviz.fr/nyc-taxi/green_tripdata_2016-02.csv.bz2',
+            'https://www.aviz.fr/nyc-taxi/green_tripdata_2016-03.csv.bz2',
+            'https://www.aviz.fr/nyc-taxi/green_tripdata_2016-04.csv.bz2',
+            'https://www.aviz.fr/nyc-taxi/green_tripdata_2016-05.csv.bz2',
+            'https://www.aviz.fr/nyc-taxi/green_tripdata_2016-06.csv.bz2',
+        ]
         # setting seed for reproducibility
         if self.seed is not None:
             random.seed(self.seed)
         # shuffling files globally right after accessing them remotely
-        random.shuffle(glob_files)
-        sample = glob_files[:6]
+        random.shuffle(valid_files)
+        sample = valid_files[:8]
 
-        # sends to the Streamer the total number of files (required for latency picking)
+        # sends to the ProgressiveStreamer the total number of files
+        # (required for latency picking)
         await queue.put(("__metadata__", {"num_readers": len(sample)}))
 
         # ---STEP 2---
-        # processing first file to obtain the schema part and the first chunk
-        processor = SchemaInferer(sample[0])
-        schema, chunk, reader0 = await processor.process()
-        await queue.put((0, shuffle_arrow_batch(chunk)))
+        # processing first n files to obtain the unified schema
+        processor = SchemaInferer(
+            urls=select_schema_sample(valid_files),
+            block_size=50_000
+        )
+        unified_schema, convert_opts = await processor.process()
 
-        #---Step 3---
-        # launches initialization tasks for all readers asynchronously
-        async def init_and_enqueue(url, idx):
-            rid, reader, chunk = await self.init_reader(url, idx)
-            await queue.put((rid, shuffle_arrow_batch(chunk)))
-            logger.info(f"Reader#{rid} first chunk enqueued")
-            return rid, reader
+        # ---STEP 3---
+        # opening the rest files and reading the first chunk from each file
+        # with the unified schema
+        start_time = time.perf_counter()
+        readers: Dict[int, pa_csv.CSVStreamingReader] = {}
+        tasks = []
+        for idx, url in enumerate(sample):
+            tasks.append(
+                asyncio.create_task(
+                    self._open_and_read_first(idx, url, convert_opts, skip_header=0)
+                )
+            )
 
-        tasks = [
-            asyncio.create_task(init_and_enqueue(url, idx))
-            for idx, url in enumerate(sample[1:], start=1)
-        ]
-
-        # other readers join progressively the first one 
-        readers = {0: reader0}
         for task in asyncio.as_completed(tasks):
-            rid, reader = await task
+            rid, reader, chunk = await task
             readers[rid] = reader
+            # shuffle locally the chunk 
+            await queue.put((rid, shuffle_arrow_rows(chunk)))
+            logger.info(f"Reader#{rid} first chunk enqueued")
+        duration = time.perf_counter() - start_time
+        logger.info(f"Initialized {len(readers)} readers in {duration:.3f}s")
+        return readers, unified_schema
 
-        return readers
 
-    async def init_reader(self, url: str, rid: int):
+    async def _open_and_read_first(
+        self,
+        rid: int,
+        url: str,
+        convert_opts: pa_csv.ConvertOptions,
+        skip_header: int = 1
+    ) -> tuple[int, pa_csv.CSVStreamingReader, pa.RecordBatch]:
         """
-        Initializes a reader for a given URL and returns the reader ID, reader object,
-        and the first chunk.
+        Opens a CSVStreamingReader with unified convert options and reads the first chunk.
         """
-        t0 = time.perf_counter()
+        start = time.perf_counter()
         wrapper = fsspec.open(url, mode="rb", compression="bz2")
         f = await asyncio.to_thread(wrapper.open)
-        reader = pa_csv.open_csv(f, set_read_options(1_000_000, skip_rows=1), set_parse_options())
+        reader = pa_csv.open_csv(
+            f,
+            set_read_options(50_000, skip_rows=skip_header),
+            set_parse_options(),
+            convert_options=convert_opts
+        )
         chunk = await asyncio.to_thread(reader.read_next_batch)
-        logger.info(f"Initialized reader {rid} in {time.perf_counter()-t0:.3f}s")
+        logger.info(f"Initialized reader {rid} ({url}) in {time.perf_counter() - start:.3f}s")
         return rid, reader, chunk
 
+
     async def stream_next_chunks(self, readers: Dict[int, pa_csv.CSVStreamingReader], 
-        queue: asyncio.Queue, deadline: float = 25.0) -> None:
+        queue: asyncio.Queue, deadline: float = 5.0) -> None:
         """
         Streams next chunks from all readers, until either:
         - all readers are exhausted, or
@@ -129,7 +166,7 @@ class Middleware:
                 reader_done.add(rid)
                 continue
             if chunk.num_rows:
-                await queue.put((rid, chunk))
+                await queue.put((rid, shuffle_arrow_rows(chunk)))
                 ids.append(rid)
             await asyncio.sleep(0)
 

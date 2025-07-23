@@ -1,0 +1,82 @@
+import random
+import numpy as np
+import io
+import pyarrow as pa
+import pyarrow.ipc as ipc
+from typing import Union, List
+from math import ceil
+
+
+def select_schema_sample(urls: List[str]) -> List[str]:
+    n = len(urls)
+    percentage = ceil(0.3 * n)  # 30% of total files
+    minimum = min(n, 5)         # minimum of 5 files, or less if total < 5
+    sample_size = max(percentage, minimum)
+    return urls[:sample_size]
+
+
+def set_read_options(
+        block_size: int,
+        skip_rows: int = 0
+    ) -> pa.csv.ReadOptions:
+    """
+    Creates ReadOptions for the Arrow CSV reader
+    with given block size and skip_rows parameters.
+    """
+    return pa.csv.ReadOptions(
+        use_threads=True,
+        block_size=block_size,
+        skip_rows=skip_rows
+    )
+
+
+def set_parse_options() -> pa.csv.ParseOptions:
+    """
+    Create ParseOptions for the Arrow CSV reader.
+    """
+    return pa.csv.ParseOptions(
+        delimiter=",",
+        quote_char='"',
+        double_quote=True,
+        newlines_in_values=False
+    )
+
+
+def shuffle_arrow_rows(batch_or_table: Union[pa.RecordBatch, pa.Table]) -> Union[pa.RecordBatch, pa.Table]:
+    """
+    Shuffles the rows of a PyArrow RecordBatch or Table using a random permutation.
+
+    Args:
+        batch_or_table (Union[pa.RecordBatch, pa.Table]): The data to be shuffled.
+
+    Returns:
+        Union[pa.RecordBatch, pa.Table]: The shuffled data of the same type.
+    """
+    num_rows = batch_or_table.num_rows
+    perm = pa.array(np.random.permutation(num_rows), type=pa.int64())
+
+    shuffled = batch_or_table.take(perm)
+
+    # checks if return type matches input
+    if isinstance(batch_or_table, pa.RecordBatch) and isinstance(shuffled, pa.Table):
+        return shuffled.to_batches()[0] # converts back to RecordBatch
+    return shuffled
+
+
+def serialize_batch(batch: pa.RecordBatch) -> bytes:
+    """Serialize a RecordBatch into Arrow-IPC bytes."""
+    sink = io.BytesIO()
+    with ipc.RecordBatchStreamWriter(sink, batch.schema) as writer:
+        writer.write_batch(batch)
+    return sink.getvalue()
+
+
+def serialize_table(table: pa.Table) -> bytes:
+    """
+    Serialize an entire Arrow Table into one IPC byte stream.
+    """
+    sink = io.BytesIO()
+    # opens a stream writer that can write whole tables
+    with ipc.new_stream(sink, table.schema) as writer:
+        writer.write_table(table)
+    return sink.getvalue()
