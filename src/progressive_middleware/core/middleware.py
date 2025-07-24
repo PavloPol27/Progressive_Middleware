@@ -61,7 +61,7 @@ class Middleware:
         # ---STEP 1--- 
         # access all the files that match the glob pattern
         glob_files = self.fs.glob(self.base_url)
-        logger.info(f"Found {len(glob_files)} files matching the pattern: {self.base_url}")
+        logger.info(f"\nFound {len(glob_files)} files matching the pattern: {self.base_url}")
         valid_files = [
             'https://www.aviz.fr/nyc-taxi/green_tripdata_2015-07.csv.bz2',
             'https://www.aviz.fr/nyc-taxi/green_tripdata_2015-08.csv.bz2',
@@ -113,9 +113,9 @@ class Middleware:
             readers[rid] = reader
             # shuffle locally the chunk 
             await queue.put((rid, shuffle_arrow_rows(chunk)))
-            logger.info(f"Reader#{rid} first chunk enqueued")
+            logger.info(f"\nReader#{rid} first chunk enqueued")
         duration = time.perf_counter() - start_time
-        logger.info(f"Initialized {len(readers)} readers in {duration:.3f}s")
+        logger.info(f"\nInitialized {len(readers)} readers in {duration:.3f}s")
         return readers, unified_schema
 
 
@@ -139,7 +139,7 @@ class Middleware:
             convert_options=convert_opts
         )
         chunk = await asyncio.to_thread(reader.read_next_batch)
-        logger.info(f"Initialized reader {rid} ({url}) in {time.perf_counter() - start:.3f}s")
+        logger.info(f"\nInitialized reader {rid} ({url}) in {time.perf_counter() - start:.3f}s")
         return rid, reader, chunk
 
 
@@ -155,7 +155,7 @@ class Middleware:
         start_time = time.perf_counter()
         while time.perf_counter() - start_time < deadline:
             if len(reader_done) == len(readers):
-                logger.info("[STREAM] All readers exhausted.")
+                logger.info(f"\n[STREAM] All readers exhausted.")
                 break
             rid = ids.popleft()
             reader = readers[rid]
@@ -172,4 +172,4 @@ class Middleware:
 
         # sending EOS signal to the queue
         await queue.put(None)
-        logger.info("End of stream signal sent to the queue.")
+        logger.info(f"\n[STREAM] End of stream signal sent to the queue.")

@@ -42,7 +42,7 @@ class WindowManager:
         """
         if not self.using_short and len(first_chunks) >= expected:
             self.using_short = True
-            logger.info("[STREAM] All readers sent first chunks. Switching to shorter window latency.")
+            logger.info("\n[STREAM] All readers sent first chunks. Switching to shorter window latency.")
 
     def add_batch_to_buffer(self, reader_id: int, batch: RecordBatch) -> None:
         """
@@ -51,7 +51,7 @@ class WindowManager:
         if self.window_start is None:
             self.window_start = time.perf_counter()
             self.window_counter += 1
-            logger.info(f"[Window {self.window_counter} START]")
+            logger.info(f"\n[Window {self.window_counter} START]")
         self.buffer.append((reader_id, batch))
         self.reader_counts[reader_id] += 1
 
@@ -76,11 +76,11 @@ class WindowManager:
         """
         Called when the window expires, returns the current buffer and clears it.
         """
-        logger.info(f"[Window {self.window_counter} EXPIRE] emitting {len(self.buffer)} chunks…")
+        logger.info(f"\n[Window {self.window_counter} EXPIRE] emitting {len(self.buffer)} chunks…")
         logger.info("[STREAM] --- Window Stats ---")
         for rid, cnt in sorted(self.reader_counts.items()):
-            logger.info(f"[STREAM]   Reader #{rid} : {cnt} chunks")
-        logger.info("[STREAM] ----------------------")
+            logger.info(f"\n[STREAM]   Reader #{rid} : {cnt} chunks")
+        logger.info("\n[STREAM] ----------------------")
 
         old_buf = self.buffer.copy()
         self.buffer.clear()

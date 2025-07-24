@@ -52,8 +52,7 @@ poetry install
 ### 3. Run the code
 
 ```bash
-cd src
-poetry run python main.py
+poetry run uvicorn progressive_middleware.main:app --host 0.0.0.0 --port 8000
 ```
 
 ## Requirements

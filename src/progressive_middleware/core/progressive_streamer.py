@@ -43,9 +43,9 @@ class ProgressiveStreamer:
             try:
                 exc = t.exception()
                 if exc:
-                    logger.error("[STREAM] Background task failed with exception: %s", exc)
+                    logger.error("\n[STREAM] Background task failed with exception: %s", exc)
             except asyncio.CancelledError:
-                logger.warning("[STREAM] Background task was cancelled.")
+                logger.warning("\n[STREAM] Background task was cancelled.")
 
         task.add_done_callback(on_producer_done)
         return task
@@ -95,7 +95,7 @@ class ProgressiveStreamer:
             tag, payload = item
             if tag == "__metadata__":
                 expected_readers = payload["num_readers"]
-                logger.info(f"{expected_readers} readers expected.")
+                logger.info(f"\n{expected_readers} readers expected.")
                 continue
 
             reader_id, chunk = tag, payload
@@ -124,7 +124,7 @@ class ProgressiveStreamer:
             ):
                 yield chunk
 
-        logger.info("[STREAM] === FINAL TOTALS ===")
+        logger.info("\n[STREAM] === FINAL TOTALS ===")
         for rid, count in sorted(reader_chunks_total.items()):
-            logger.info(f"[STREAM]   Reader #{rid} : {count} total chunks")
-        logger.info("[STREAM] =====================")
+            logger.info(f"\n[STREAM]   Reader #{rid} : {count} total chunks")
+        logger.info("\n[STREAM] =====================")
