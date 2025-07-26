@@ -1,11 +1,10 @@
 import asyncio
-import time
 import logging
 from collections import defaultdict
-from typing import AsyncIterator, Optional, Tuple, List
+from typing import AsyncIterator, Optional
 
-from .middleware import Middleware
 from .buffer_processor import BufferProcessor
+from .middleware import Middleware
 from .window_manager import WindowManager
 
 logger = logging.getLogger(__name__)
@@ -16,6 +15,7 @@ class ProgressiveStreamer:
     Responsible for streaming, by gathering together
     reader init, windowing, and serialization.
     """
+
     def __init__(
         self,
         url: str,
@@ -30,7 +30,9 @@ class ProgressiveStreamer:
         self.short_latency = short_latency
         self.target_bytes = target_bytes
 
-    def _start_background_streaming_task(self, middleware, readers, queue: asyncio.Queue) -> asyncio.Task:
+    def _start_background_streaming_task(
+        self, middleware, readers, queue: asyncio.Queue
+    ) -> asyncio.Task:
         """
         Starts the background task for streaming next chunks.
         Logs any exception or cancellation that occurs inside the task.
@@ -43,7 +45,10 @@ class ProgressiveStreamer:
             try:
                 exc = t.exception()
                 if exc:
-                    logger.error("\n[STREAM] Background task failed with exception: %s", exc)
+                    logger.error(
+                        "\n[STREAM] Background task failed with exception: %s",
+                        exc,
+                    )
             except asyncio.CancelledError:
                 logger.warning("\n[STREAM] Background task was cancelled.")
 
@@ -52,7 +57,8 @@ class ProgressiveStreamer:
 
     async def stream(self) -> AsyncIterator[bytes]:
         """
-        Streams shuffled Arrow IPC bytes from remote CSV in time-windowed buffers.
+        Streams shuffled Arrow IPC bytes
+        from remote CSV in time-windowed buffers.
 
         Args:
             url (HttpUrl): CSV file URL.
@@ -62,14 +68,18 @@ class ProgressiveStreamer:
         Yields:
             bytes: serialized Arrow RecordBatch.
         """
-        queue = asyncio.Queue(maxsize=10) # possible size to test
+        queue = asyncio.Queue(maxsize=10)  # possible size to test
         middleware = Middleware(self.url, self.seed)
         buffer_processor = BufferProcessor(self.target_bytes)
         window_manager = WindowManager(self.latency, self.short_latency)
 
         # initialization of all readers (number of readers + first chunks)
-        expected_readers, unified_schema = await middleware.create_readers(queue)
-        self._start_background_streaming_task(middleware, expected_readers, queue)
+        expected_readers, unified_schema = await middleware.create_readers(
+            queue
+        )
+        self._start_background_streaming_task(
+            middleware, expected_readers, queue
+        )
         first_chunks: set[int] = set()
         reader_chunks_total = defaultdict(int)
 

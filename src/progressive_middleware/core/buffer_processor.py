@@ -1,12 +1,11 @@
-import random
 import asyncio
-import numpy as np
+import logging
 from typing import List, Tuple
+
 import pyarrow as pa
 from pyarrow import RecordBatch
 
 from .utils import serialize_table, shuffle_arrow_rows
-import logging
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
@@ -17,18 +16,19 @@ class BufferProcessor:
     Handles serialization of RecordBatches into Arrow IPC bytes.
     It can shuffle the rows and split the serialized data into chunks.
     """
+
     def __init__(self, target_bytes: int):
         """
-        Initializes the BufferProcessor with the target byte size for chunks.
+        Initializes the BufferProcessor with
+        the target byte size for chunks.
         Args:
-            target_bytes (int): The maximum size of each serialized chunk in bytes.
+            - target_bytes (int): The maximum size
+                of each serialized chunk in bytes.
         """
         self.target_bytes = target_bytes
 
     async def process_buffer(
-        self, 
-        buffer: List[Tuple[int, RecordBatch]],
-        ref_schema: pa.Schema
+        self, buffer: List[Tuple[int, RecordBatch]], ref_schema: pa.Schema
     ) -> List[bytes]:
         """
         Merges, shuffles, and serializes batches into IPC byte chunks.

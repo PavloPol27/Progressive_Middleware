@@ -1,11 +1,13 @@
 import random as rd
-import numpy as np
+
 import matplotlib.pyplot as plt
+import numpy as np
 import seaborn as sns
 
 # Ensure reproducibility
 rd.seed(42)
 np.random.seed(42)
+
 
 def fisher_yates(array):
     n = len(array)
@@ -14,6 +16,7 @@ def fisher_yates(array):
         j = rd.randint(0, i)
         result[i], result[j] = result[j], result[i]
     return result
+
 
 # Plot 1: Full Fisher-Yates shuffle on 100 elements
 n1 = 60
@@ -32,10 +35,7 @@ M = counts1 / iterations1
 U = np.full((n1, n1), 1 / n1)
 
 # 1. Total Variation Distance (TVD)
-D_TVD = (1.0 / n1
-  * 0.5
-  * np.sum(np.abs(M - U))
-)
+D_TVD = 1.0 / n1 * 0.5 * np.sum(np.abs(M - U))
 Q = 1 - D_TVD
 
 # 2. Kolmogorov–Smirnov Distance (average over rows)
@@ -56,16 +56,30 @@ D_KL = np.mean(D_KL_rows)
 # Print results
 print(f"Total Variation Distance (D_TVD): {D_TVD:.6f}")
 print(f"Shuffle Quality Score (Q = 1 - D_TVD): {Q:.6f}")
-print(f"Average KS Distance (D_KS): {D_KS:.6f}, (Q = 1 - D_KS): {1 - D_KS:.6f}")
+print(
+    f"Average KS Distance (D_KS): {D_KS:.6f}, (Q = 1 - D_KS): {1 - D_KS:.6f}"
+)
 print(f"Average KL Divergence (D_KL): {D_KL:.6f}")
 
 plt.figure(figsize=(8, 8))
-sns.heatmap(M, cmap="RdYlGn", square=True,
-            xticklabels=2, yticklabels=2, vmin=1/n1, vmax=1/n1, cbar=True, cbar_kws={
-        "shrink": 0.8,               # make it a bit smaller
-        "label": "Empirical Probability"  
-    })
-plt.title(f"Shuffle Bias Matrix (Full Fisher-Yates Shuffle, 60 Elements, {iterations1} Iterations)")
+sns.heatmap(
+    M,
+    cmap="RdYlGn",
+    square=True,
+    xticklabels=2,
+    yticklabels=2,
+    vmin=1 / n1,
+    vmax=1 / n1,
+    cbar=True,
+    cbar_kws={
+        "shrink": 0.8,  # make it a bit smaller
+        "label": "Empirical Probability",
+    },
+)
+plt.title(
+    "Shuffle Bias Matrix (Full Fisher-Yates Shuffle," +
+    f" 60 Elements, {iterations1} Iterations)"
+)
 plt.xlabel("Final Position (j)")
 plt.ylabel("Original Value (i)")
 plt.tight_layout()
@@ -99,8 +113,18 @@ plt.show()
 
 # # Plot
 # plt.figure(figsize=(10, 10))
-# sns.heatmap(bias2, cmap="RdYlGn", square=True, vmin=-0.015, vmax=0.015 + 0.2, cbar=False)
-# plt.title(f"Shuffle Bias Matrix (Chunked Fisher-Yates, {n2} elements, chunk size {chunk_size})")
+# sns.heatmap(
+#     bias2,
+#     cmap="RdYlGn",
+#     square=True,
+#     vmin=-0.015,
+#     vmax=0.015 + 0.2,
+#     cbar=False
+# )
+# plt.title(
+#     f"Shuffle Bias Matrix (Chunked Fisher-Yates," +
+#     f" {n2} elements, chunk size {chunk_size})"
+# )
 # plt.xlabel("Final Position (j)")
 # plt.ylabel("Original Value (i)")
 # plt.tight_layout()

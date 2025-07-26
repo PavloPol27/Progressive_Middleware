@@ -1,53 +1,55 @@
-import random
-import numpy as np
 import io
-import pyarrow as pa
-import pyarrow.ipc as ipc
-from typing import Union, List
 from math import ceil
+from typing import List, Union
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.csv as pa_csv
+import pyarrow.ipc as ipc
 
 
 def select_schema_sample(urls: List[str]) -> List[str]:
     n = len(urls)
     percentage = ceil(0.3 * n)  # 30% of total files
-    minimum = min(n, 5)         # minimum of 5 files, or less if total < 5
+    minimum = min(n, 5)  # minimum of 5 files, or less if total < 5
     sample_size = max(percentage, minimum)
     return urls[:sample_size]
 
 
 def set_read_options(
-        block_size: int,
-        skip_rows: int = 0
-    ) -> pa.csv.ReadOptions:
+    block_size: int, skip_rows: int = 0
+) -> pa_csv.ReadOptions:
     """
     Creates ReadOptions for the Arrow CSV reader
     with given block size and skip_rows parameters.
     """
-    return pa.csv.ReadOptions(
-        use_threads=True,
-        block_size=block_size,
-        skip_rows=skip_rows
+    return pa_csv.ReadOptions(
+        use_threads=True, block_size=block_size, skip_rows=skip_rows
     )
 
 
-def set_parse_options() -> pa.csv.ParseOptions:
+def set_parse_options() -> pa_csv.ParseOptions:
     """
     Create ParseOptions for the Arrow CSV reader.
     """
-    return pa.csv.ParseOptions(
+    return pa_csv.ParseOptions(
         delimiter=",",
         quote_char='"',
         double_quote=True,
-        newlines_in_values=False
+        newlines_in_values=False,
     )
 
 
-def shuffle_arrow_rows(batch_or_table: Union[pa.RecordBatch, pa.Table]) -> Union[pa.RecordBatch, pa.Table]:
+def shuffle_arrow_rows(
+    batch_or_table: Union[pa.RecordBatch, pa.Table],
+) -> Union[pa.RecordBatch, pa.Table]:
     """
-    Shuffles the rows of a PyArrow RecordBatch or Table using a random permutation.
+    Shuffles the rows of a PyArrow RecordBatch
+    or Table using a random permutation.
 
     Args:
-        batch_or_table (Union[pa.RecordBatch, pa.Table]): The data to be shuffled.
+        - batch_or_table (Union[pa.RecordBatch, pa.Table]):
+            The data to be shuffled.
 
     Returns:
         Union[pa.RecordBatch, pa.Table]: The shuffled data of the same type.
@@ -58,8 +60,10 @@ def shuffle_arrow_rows(batch_or_table: Union[pa.RecordBatch, pa.Table]) -> Union
     shuffled = batch_or_table.take(perm)
 
     # checks if return type matches input
-    if isinstance(batch_or_table, pa.RecordBatch) and isinstance(shuffled, pa.Table):
-        return shuffled.to_batches()[0] # converts back to RecordBatch
+    if isinstance(batch_or_table, pa.RecordBatch) and isinstance(
+        shuffled, pa.Table
+    ):
+        return shuffled.to_batches()[0]  # converts back to RecordBatch
     return shuffled
 
 
