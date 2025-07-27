@@ -57,7 +57,7 @@ def shuffle_arrow_rows(
     num_rows = batch_or_table.num_rows
     perm = pa.array(np.random.permutation(num_rows), type=pa.int64())
 
-    shuffled = batch_or_table.take(perm)
+    shuffled = pa.compute.take(batch_or_table, perm)
 
     # checks if return type matches input
     if isinstance(batch_or_table, pa.RecordBatch) and isinstance(

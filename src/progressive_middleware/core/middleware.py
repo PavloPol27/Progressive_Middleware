@@ -17,7 +17,6 @@ from .utils import (
     shuffle_arrow_rows,
 )
 
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
@@ -183,7 +182,7 @@ class Middleware:
             if chunk.num_rows:
                 await queue.put((rid, shuffle_arrow_rows(chunk)))
                 ids.append(rid)
-            await asyncio.sleep(0)
+            # await asyncio.sleep(0)
 
         # sending EOS signal to the queue
         await queue.put(None)

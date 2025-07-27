@@ -8,7 +8,6 @@ from pyarrow import RecordBatch
 from .utils import serialize_table, shuffle_arrow_rows
 
 logger = logging.getLogger(__name__)
-logging.basicConfig(level=logging.INFO)
 
 
 class BufferProcessor:
@@ -38,7 +37,7 @@ class BufferProcessor:
         if not buffer:
             return []
 
-        await asyncio.sleep(0)
+        # await asyncio.sleep(0)
 
         logger.info(f"Processing window with {len(buffer)} batches")
         record_batches = [batch for _, batch in buffer]

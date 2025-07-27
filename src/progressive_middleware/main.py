@@ -1,9 +1,12 @@
 import asyncio
+import logging
 
 import uvicorn
 from fastapi import FastAPI
 
 from progressive_middleware.api.stream import router as stream_router
+
+logging.basicConfig(level=logging.INFO)
 
 app = FastAPI()  # defining FastAPI application
 app.include_router(stream_router)  # adding /stream router to the application
