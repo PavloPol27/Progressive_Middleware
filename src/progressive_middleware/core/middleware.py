@@ -65,7 +65,7 @@ class Middleware:
         # access all the files that match the glob pattern
         glob_files = self.fs.glob(self.base_url)
         logger.info(
-            f"\nFound {len(glob_files)} files matching " +
+            f"\n[Middleware] Found {len(glob_files)} files matching " +
             f"the pattern: {self.base_url}"
         )
         valid_files = [
@@ -106,6 +106,10 @@ class Middleware:
         start_time = time.perf_counter()
         readers: Dict[int, pa_csv.CSVStreamingReader] = {}
         tasks = []
+        logger.info(
+            "\n[Middleware] Starting reader initialization for " +
+            f"{len(sample)} readers with unified schema..."
+        )
         for idx, url in enumerate(sample):
             tasks.append(
                 asyncio.create_task(
@@ -123,9 +127,12 @@ class Middleware:
             readers[rid] = reader
             # shuffle locally the chunk
             await queue.put((rid, shuffle_arrow_rows(chunk)))
-            logger.info(f"\nReader#{rid} first chunk enqueued")
+            logger.info(f"\n[Middleware] Reader#{rid} first chunk enqueued")
         duration = time.perf_counter() - start_time
-        logger.info(f"\nInitialized {len(readers)} readers in {duration:.3f}s")
+        logger.info(
+            f"\n[Middleware] Initialized {len(readers)} " +
+            f"readers in {duration:.3f}s"
+        )
         return readers, unified_schema
 
     async def _open_and_read_first(
@@ -150,7 +157,7 @@ class Middleware:
         )
         chunk = await asyncio.to_thread(reader.read_next_batch)
         logger.info(
-            f"\nInitialized reader {rid} ({url}) " +
+            f"\n[Middleware] Initialized reader {rid} ({url}) " +
             f"in {time.perf_counter() - start:.3f}s"
         )
         return rid, reader, chunk
