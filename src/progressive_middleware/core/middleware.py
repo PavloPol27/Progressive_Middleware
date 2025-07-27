@@ -12,8 +12,8 @@ import pyarrow.csv as pa_csv
 from .schema_inferer import SchemaInferer
 from .utils import (
     select_schema_sample,
-    set_parse_options,
-    set_read_options,
+    build_parse_options,
+    build_read_options,
     shuffle_arrow_rows,
 )
 
@@ -110,7 +110,10 @@ class Middleware:
             tasks.append(
                 asyncio.create_task(
                     self._open_and_read_first(
-                        idx, url, convert_opts, skip_header=0
+                        idx,
+                        url,
+                        convert_opts,
+                        skip_header=0,
                     )
                 )
             )
@@ -141,8 +144,8 @@ class Middleware:
         f = await asyncio.to_thread(wrapper.open)
         reader = pa_csv.open_csv(
             f,
-            set_read_options(50_000, skip_rows=skip_header),
-            set_parse_options(),
+            build_read_options(50_000, skip_rows=skip_header),
+            build_parse_options(),
             convert_options=convert_opts,
         )
         chunk = await asyncio.to_thread(reader.read_next_batch)

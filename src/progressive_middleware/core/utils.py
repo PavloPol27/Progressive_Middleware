@@ -16,7 +16,7 @@ def select_schema_sample(urls: List[str]) -> List[str]:
     return urls[:sample_size]
 
 
-def set_read_options(
+def build_read_options(
     block_size: int, skip_rows: int = 0
 ) -> pa_csv.ReadOptions:
     """
@@ -24,11 +24,13 @@ def set_read_options(
     with given block size and skip_rows parameters.
     """
     return pa_csv.ReadOptions(
-        use_threads=True, block_size=block_size, skip_rows=skip_rows
+        use_threads=True,
+        block_size=block_size,
+        skip_rows=skip_rows
     )
 
 
-def set_parse_options() -> pa_csv.ParseOptions:
+def build_parse_options() -> pa_csv.ParseOptions:
     """
     Create ParseOptions for the Arrow CSV reader.
     """

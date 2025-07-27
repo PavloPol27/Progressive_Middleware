@@ -1,3 +1,5 @@
+import os
+import hashlib
 import asyncio
 import logging
 import time
@@ -8,17 +10,17 @@ import fsspec
 import pyarrow as pa
 import pyarrow.csv as pa_csv
 
-from .utils import set_parse_options, set_read_options
+from .utils import build_parse_options, build_read_options
 
 logger = logging.getLogger(__name__)
 
 
 class SchemaInferer:
     """
-    Infers a unified schema across multiple CSV files,
-    drops columns that are null in every sample, and
-    prepares readers + first batches cast to that schema.
+    Infers (or loads from cache) a unified schema across multiple CSV files,
+    and prepares readers + first chunks cast to that schema.
     """
+    CACHE_DIR = ".schema_cache"
 
     def __init__(self, urls: str, block_size: int = 1_000_000):
         """
@@ -26,6 +28,10 @@ class SchemaInferer:
         """
         self.urls = urls
         self.block_size = block_size
+    
+    def _cache_path(self) -> str:
+        h = hashlib.md5("||".join(self.urls).encode()).hexdigest()
+        return os.path.join(self.CACHE_DIR, f"{h}.bin")
 
     async def _infer_for_one_file(
         self, url: str, file_id: int
@@ -40,28 +46,18 @@ class SchemaInferer:
         # for example: <OpenFile url='https://...csv.bz2'>
         t1 = time.perf_counter()
         wrapper = fsspec.open(url, mode="rb", compression="bz2")
-        logger.info(
-            f"Created OpenFile wrapper in {time.perf_counter() - t1:.3f}s"
-        )
 
         # ---STEP 2---
         # initialization of TCP connection and sending
         # an HTTP GET request to open the stream
         t2 = time.perf_counter()
         f = await asyncio.to_thread(wrapper.open)
-        logger.info(
-            f"HTTP GET request for {url} in {time.perf_counter() - t2:.3f}s"
-        )
 
         # ---STEP 4---
         # instantiating a reader and retrieving schema + first chunk
         try:
             reader = pa_csv.open_csv(
-                f, set_read_options(self.block_size), set_parse_options()
-            )
-            logger.info(
-                f"Number of columns in schema: {len(reader.schema)} " +
-                f"for file {url}"
+                f, build_read_options(self.block_size), build_parse_options()
             )
             chunk = await asyncio.to_thread(reader.read_next_batch)
         except Exception as e:
@@ -69,14 +65,6 @@ class SchemaInferer:
             raise RuntimeError(
                 f"Failed to parse {url!r} (file_id={file_id})"
             ) from e
-        duration = time.perf_counter() - t1
-        schema = reader.schema
-        # Log schema info
-        fields_info = ", ".join(f"{f.name}:{f.type}" for f in schema)
-        logger.info(
-            f"[Infer] File {file_id} ({url}) schema ({len(schema)} fields):"
-            f" {fields_info}; took {duration:.3f}s"
-        )
         return file_id, url, reader.schema, chunk
 
     async def infer_schemas_and_batches(
@@ -90,11 +78,6 @@ class SchemaInferer:
             asyncio.create_task(self._infer_for_one_file(url, file_id))
             for file_id, url in enumerate(self.urls)
         ]
-        duration = time.perf_counter() - start
-        logger.info(
-            f"Inferred schemas and batches for {len(self.urls)} " +
-            f"files in {duration:.3f}s"
-        )
         return await asyncio.gather(*tasks)
 
     def find_null_only_columns(
@@ -120,7 +103,8 @@ class SchemaInferer:
         Builds ConvertOptions to enforce the unified schema during CSV read.
         """
         return pa_csv.ConvertOptions(
-            column_types={field.name: field.type for field in unified}
+            column_types={field.name: field.type for field in unified},
+            include_columns=list(unified.names),
         )
 
     async def process(self) -> tuple[pa.Schema, pa_csv.ConvertOptions]:
@@ -139,19 +123,19 @@ class SchemaInferer:
 
         # unifying schemas
         unified_schema = pa.unify_schemas(schemas)
-        # # drops null columns
-        # to_drop = self.find_null_only_columns(results)
-        # logger.info(f"Dropping null-only columns: {to_drop}")
-        # keep_fields = [
-        #     unified.field(name)
-        #     for name in unified.names
-        #     if name not in to_drop
-        # ]
-        # unified = pa.schema(keep_fields)
+        # drops null columns
+        to_drop = self.find_null_only_columns(results)
+        logger.info(f"Dropping null-only columns: {to_drop}")
+        keep_fields = [
+            unified_schema.field(name)
+            for name in unified_schema.names
+            if name not in to_drop
+        ]
+        unified_schema = pa.schema(keep_fields)
 
         logger.info(
-            f"Unified schema from {len(schemas)}" +
-            f" input schemas: \n{unified_schema}"
+            f"Unified schema from {len(schemas)} " +
+            f"input schemas: \n{unified_schema}"
         )
 
         # ConvertOptions to apply to all readers
