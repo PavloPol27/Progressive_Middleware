@@ -52,11 +52,5 @@ class BufferProcessor:
         shuffled_table = shuffle_arrow_rows(table)
 
         # serializes the entire table into a byte stream
-        raw_byte_stream = serialize_table(shuffled_table)
-
-        # splits into chunks of up to target_bytes and returns the list
-        chunks = [
-            raw_byte_stream[i : i + self.target_bytes]
-            for i in range(0, len(raw_byte_stream), self.target_bytes)
-        ]
-        return chunks
+        raw_byte_stream_table = serialize_table(shuffled_table)
+        return raw_byte_stream_table

@@ -92,10 +92,11 @@ class ProgressiveStreamer:
                 # window expired
                 # shuffles the buffer and yield serialized chunks
                 batch_window = window_manager.on_window_expire()
-                for chunk in await buffer_processor.process_buffer(
+                shuffled_and_serialized_table = await buffer_processor\
+                .process_buffer(
                     batch_window, unified_schema
-                ):
-                    yield chunk
+                )
+                yield shuffled_and_serialized_table
                 continue
 
             # EOS (end-of-stream) signal
@@ -121,20 +122,22 @@ class ProgressiveStreamer:
             # if window expired, emits the buffer immediately
             if window_manager.is_expired():
                 batch_window = window_manager.on_window_expire()
-                for chunk in await buffer_processor.process_buffer(
+                shuffled_and_serialized_table = await buffer_processor\
+                .process_buffer(
                     batch_window, unified_schema
-                ):
-                    yield chunk
+                )
+                yield shuffled_and_serialized_table
 
         # final emit after EOS
         if window_manager.has_batches():
             batch_window = window_manager.on_window_expire()
-            for chunk in await buffer_processor.process_buffer(
+            shuffled_and_serialized_table = await buffer_processor\
+            .process_buffer(
                 batch_window, unified_schema
-            ):
-                yield chunk
+            )
+            yield shuffled_and_serialized_table
 
         logger.info("\n[STREAM] === FINAL TOTALS ===")
         for rid, count in sorted(reader_chunks_total.items()):
-            logger.info(f"\n[STREAM]   Reader #{rid} : {count} total chunks")
+            logger.info(f"\n[STREAM] Reader #{rid} : {count} total chunks")
         logger.info("\n[STREAM] =====================")
