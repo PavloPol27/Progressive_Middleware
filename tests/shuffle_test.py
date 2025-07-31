@@ -1,5 +1,7 @@
-import pyarrow as pa
+import timeit
+
 import numpy as np
+import pyarrow as pa
 from pyarrow import compute
 
 # build a big table: 8 columns × 1 000 000 rows
@@ -9,8 +11,6 @@ table = pa.table(
 )
 # random row order
 indices = pa.array(np.random.permutation(N), type=pa.int64())
-
-import timeit
 
 # Method A: Table.take
 time_a = timeit.timeit(lambda: table.take(indices), number=10)

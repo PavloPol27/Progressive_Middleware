@@ -1,10 +1,14 @@
 import asyncio
 import logging
+import time
 from collections import defaultdict
-from typing import AsyncIterator, Optional
+from typing import AsyncIterator, Callable, List, Optional, Tuple
 
-from .buffer_processor import BufferProcessor
+import pyarrow as pa
+from pyarrow import RecordBatch, field, schema
+
 from .middleware import Middleware
+from .utils import serialize_table, shuffle_arrow_rows
 from .window_manager import WindowManager
 
 logger = logging.getLogger(__name__)
@@ -19,16 +23,28 @@ class ProgressiveStreamer:
     def __init__(
         self,
         url: str,
-        seed: Optional[int] = None,
+        files_mix_seed: Optional[int] = None,
         latency: float = 0.5,
-        short_latency: float = 0.05,
-        target_bytes: int = 1_000_000,
+        short_latency: Optional[float] = None,
+        chunk_size: int = 100_000,
+        window_callback: Callable[
+            [int, List[Tuple[int, RecordBatch]]], None
+        ] | None = None
     ) -> None:
         self.url = url
-        self.seed = seed
+        self.files_mix_seed = files_mix_seed
         self.latency = latency
         self.short_latency = short_latency
-        self.target_bytes = target_bytes
+        self.chunk_size = chunk_size
+        self._window_callback = window_callback
+
+        # Metrics
+        self.reader_chunks_total = defaultdict(int)
+        self.reader_rows_total = defaultdict(int)
+        self.reader_bytes_total = defaultdict(int)
+        self.window_chunks_counts: List[int] = []
+        self.window_rows_counts: List[int] = []
+        self.window_processing_times: List[float] = []
 
     def _start_background_streaming_task(
         self, middleware, readers, queue: asyncio.Queue
@@ -55,48 +71,145 @@ class ProgressiveStreamer:
         task.add_done_callback(on_producer_done)
         return task
 
-    async def stream(self) -> AsyncIterator[bytes]:
+    async def _init_stream(self):
         """
-        Streams shuffled Arrow IPC bytes
-        from remote CSV in time-windowed buffers.
-
-        Args:
-            url (HttpUrl): CSV file URL.
-            seed (Optional[int]): seed for reproducibility.
-            latency (float): window duration in seconds.
-
-        Yields:
-            bytes: serialized Arrow RecordBatch.
+        Initialize queue, middleware, window manager,
+        readers, schema, and background task.
         """
-        queue = asyncio.Queue(maxsize=10)  # possible size to test
-        middleware = Middleware(self.url, self.seed)
-        buffer_processor = BufferProcessor(self.target_bytes)
+        queue = asyncio.Queue() # possible size to test
+        middleware = Middleware(self.url, self.files_mix_seed, self.chunk_size)
         window_manager = WindowManager(self.latency, self.short_latency)
 
         # initialization of all readers (number of readers + first chunks)
         expected_readers, unified_schema = await middleware.create_readers(
             queue
         )
-        self._start_background_streaming_task(
+        id_field = field("__id__", pa.int64())
+        unified_schema = schema([id_field] + list(unified_schema))
+
+        bg_task = self._start_background_streaming_task(
             middleware, expected_readers, queue
         )
-        first_chunks: set[int] = set()
-        reader_chunks_total = defaultdict(int)
+        return queue, middleware, window_manager,\
+            expected_readers, unified_schema, bg_task
+
+    async def _process_window(
+        self,
+        buffer: List[Tuple[int, pa.RecordBatch]],
+        unified_schema: pa.Schema
+    ) -> List[bytes]:
+        """
+        Shuffles & serializes the current buffer,
+        measures per-reader and per-window metrics,
+        and returns the serialized byte chunks.
+        """
+        if not buffer:
+            return []
+
+        # computing window-level metrics
+        t0 = time.perf_counter()
+        window_size = len(buffer)
+        total_rows = sum(batch.num_rows for _, batch in buffer)
+        self.window_chunks_counts.append(window_size)
+        self.window_rows_counts.append(total_rows)
+
+        # per-reader metrics
+        record_batches = []
+        for reader_id, batch in buffer:
+            self.reader_chunks_total[reader_id] += 1
+            self.reader_rows_total[reader_id] += batch.num_rows
+            record_batches.append(batch)
+
+        # merges batches
+        table = pa.Table.from_batches(
+            record_batches,
+            schema=unified_schema
+        )
+        if not table.schema.equals(unified_schema):
+            table = table.cast(unified_schema)
+
+        # shuffles rows and serialize entire table
+        shuffled_table = shuffle_arrow_rows(table)
+        raw_byte_stream_table = serialize_table(shuffled_table)
+        dt = time.perf_counter() - t0
+        self.window_processing_times.append(dt)
+        return raw_byte_stream_table
+
+    def _final_stats(self) -> None:
+        """
+        Log per-reader totals and overall window averages.
+        """
+        logger.info("\n[STREAM] ****** FINAL TOTALS ******")
+        for rid in sorted(self.reader_chunks_total):
+            chunks = self.reader_chunks_total[rid]
+            rows = self.reader_rows_total[rid]
+            logger.info(
+                f"\n[STREAM] Reader #{rid}: {chunks} chunks, " +
+                f"{rows} rows"
+            )
+
+        total_windows = len(self.window_chunks_counts)
+        if total_windows > 0:
+            avg_rows = sum(self.window_rows_counts) / total_windows
+            min_chunks = min(self.window_chunks_counts)
+            max_chunks = max(self.window_chunks_counts)
+            min_rows = min(self.window_rows_counts)
+            max_rows = max(self.window_rows_counts)
+
+            avg_proc = sum(self.window_processing_times) / total_windows
+            min_proc = min(self.window_processing_times)
+            max_proc = max(self.window_processing_times)
+            logger.info(
+                f"\n[STREAM] Average rows per window:   {avg_rows:.0f}"
+            )
+            logger.info(
+                "\n[STREAM] Window chunks: " +
+                f"min={min_chunks}  max={max_chunks}"
+            )
+            logger.info(
+                "\n[STREAM] Window rows: " +
+                f"min={min_rows}  max={max_rows}"
+            )
+            logger.info(
+                f"\n[STREAM] Win. proc. time: avg={avg_proc:.3f}s  "+
+                f"min={min_proc:.3f}s  max={max_proc:.3f}s"
+            )
+        logger.info("\n[STREAM] *******************************")
+
+    async def stream(self) -> AsyncIterator[List[bytes]]:
+        """
+        Streams shuffled Arrow IPC bytes
+        from remote CSV in time-windowed buffers.
+
+        Yields:
+            List[bytes]: serialized Arrow RecordBatch chunks per window.
+        """
+        (
+            queue,
+            middleware,
+            window_manager,
+            expected_readers,
+            unified_schema,
+            bg_task,
+        ) = await self._init_stream()
+
+        first_chunks = set()
 
         while True:
-            timeout = window_manager.current_timeout()
             # attempts to get next item or timeout
+            timeout = window_manager.current_timeout()
             try:
                 item = await asyncio.wait_for(queue.get(), timeout=timeout)
             except asyncio.TimeoutError:
                 # window expired
                 # shuffles the buffer and yield serialized chunks
                 batch_window = window_manager.on_window_expire()
-                shuffled_and_serialized_table = await buffer_processor\
-                .process_buffer(
+                wid = window_manager.window_counter  # current window ID
+                if self._window_callback:
+                    self._window_callback(wid, batch_window)
+                yield await self._process_window(
                     batch_window, unified_schema
                 )
-                yield shuffled_and_serialized_table
                 continue
 
             # EOS (end-of-stream) signal
@@ -104,40 +217,45 @@ class ProgressiveStreamer:
                 break
 
             tag, payload = item
-            if tag == "__metadata__":
+            if tag == "__metadata__":  # metadata message
                 expected_readers = payload["num_readers"]
-                logger.info(f"\n{expected_readers} readers expected.")
+                logger.info(f"{expected_readers} readers expected.")
                 continue
 
+            # Data chunk
             reader_id, chunk = tag, payload
             first_chunks.add(reader_id)
-
             # window_manager changes latency once all first chunks arrive
-            window_manager.set_shorter_latency(first_chunks, expected_readers)
-
-            # buffers this chunk in the current window
+            window_manager.set_shorter_latency(
+                first_chunks,
+                expected_readers
+            )
             window_manager.add_batch_to_buffer(reader_id, chunk)
-            reader_chunks_total[reader_id] += 1
 
             # if window expired, emits the buffer immediately
             if window_manager.is_expired():
                 batch_window = window_manager.on_window_expire()
-                shuffled_and_serialized_table = await buffer_processor\
-                .process_buffer(
-                    batch_window, unified_schema
+                wid = window_manager.window_counter
+                if self._window_callback:
+                    self._window_callback(wid, batch_window)
+                yield await self._process_window(
+                    batch_window,
+                    unified_schema
                 )
-                yield shuffled_and_serialized_table
 
         # final emit after EOS
         if window_manager.has_batches():
             batch_window = window_manager.on_window_expire()
-            shuffled_and_serialized_table = await buffer_processor\
-            .process_buffer(
-                batch_window, unified_schema
+            wid = window_manager.window_counter
+            if self._window_callback:
+                self._window_callback(wid, batch_window)
+            yield await self._process_window(
+                batch_window,
+                unified_schema
             )
-            yield shuffled_and_serialized_table
 
-        logger.info("\n[STREAM] === FINAL TOTALS ===")
-        for rid, count in sorted(reader_chunks_total.items()):
-            logger.info(f"\n[STREAM] Reader #{rid} : {count} total chunks")
-        logger.info("\n[STREAM] =====================")
+        # makes sure background task completes
+        await bg_task
+
+        # final aggregated statistics
+        self._final_stats()

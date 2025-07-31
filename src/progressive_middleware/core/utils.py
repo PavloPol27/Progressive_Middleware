@@ -1,6 +1,7 @@
 import io
+from collections import defaultdict
 from math import ceil
-from typing import List, Union
+from typing import List, Tuple, Union
 
 import numpy as np
 import pyarrow as pa
@@ -40,6 +41,35 @@ def build_parse_options() -> pa_csv.ParseOptions:
         double_quote=True,
         newlines_in_values=False,
     )
+
+
+def build_convert_options(
+        unified: pa.Schema
+) -> pa_csv.ConvertOptions:
+        """
+        Builds ConvertOptions to enforce the unified schema during CSV read.
+        """
+        return pa_csv.ConvertOptions(
+            column_types={field.name: field.type for field in unified},
+            include_columns=list(unified.names),
+        )
+
+
+def find_null_only_columns(
+    results: List[Tuple[int, str, pa.Schema, pa.RecordBatch]]
+) -> List[str]:
+        """
+        Identifies columns that are null
+        in every first chunk across all samples.
+        """
+        null_counts = defaultdict(int)
+        total = len(results)
+        for file_id, _url, _schema, chunk in results:
+            for col in chunk.schema.names:
+                arr = chunk.column(chunk.schema.get_field_index(col))
+                if arr.null_count == chunk.num_rows:
+                    null_counts[col] += 1
+        return [col for col, cnt in null_counts.items() if cnt == total]
 
 
 def shuffle_arrow_rows(

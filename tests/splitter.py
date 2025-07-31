@@ -1,8 +1,9 @@
-import tempfile
-from pathlib import Path
 import bz2
 import io
+import tempfile
 import time
+from pathlib import Path
+
 import requests
 
 taxis_url = "https://www.aviz.fr/nyc-taxi/yellow_tripdata_2015-05.csv.bz2"

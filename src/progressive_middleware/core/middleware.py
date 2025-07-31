@@ -1,4 +1,5 @@
 import asyncio
+import itertools
 import logging
 import random
 import time
@@ -8,12 +9,13 @@ from typing import Dict, Optional
 import fsspec
 import pyarrow as pa
 import pyarrow.csv as pa_csv
+from pyarrow import RecordBatch
 
 from .schema_inferer import SchemaInferer
 from .utils import (
-    select_schema_sample,
     build_parse_options,
     build_read_options,
+    select_schema_sample,
     shuffle_arrow_rows,
 )
 
@@ -35,7 +37,11 @@ class Middleware:
         - fs (fsspec.AbstractFileSystem): filesystem for remote access.
     """
 
-    def __init__(self, base_url: str, seed: Optional[int] = None) -> None:
+    def __init__(
+        self, base_url: str,
+        files_mix_seed: Optional[int] = None,
+        chunk_size: int = 100_000
+    ) -> None:
         """
         Initializes the Middleware with URL pattern and optional seed.
 
@@ -45,8 +51,15 @@ class Middleware:
             - seed (Optional[int]): seed for shuffling, if specified.
         """
         self.base_url = base_url
-        self.seed = seed
+        self.files_mix_seed = files_mix_seed
+        self.chunk_size = chunk_size
         self.fs = fsspec.filesystem("http")
+        if files_mix_seed is None:
+            self._file_rng = random.Random()
+        else:
+            self._file_rng = random.Random(files_mix_seed)
+        self._global_id = itertools.count()
+
 
     async def create_readers(
         self, queue: asyncio.Queue
@@ -82,12 +95,8 @@ class Middleware:
             "https://www.aviz.fr/nyc-taxi/green_tripdata_2016-05.csv.bz2",
             "https://www.aviz.fr/nyc-taxi/green_tripdata_2016-06.csv.bz2",
         ]
-        # setting seed for reproducibility
-        if self.seed is not None:
-            random.seed(self.seed)
-        # shuffling files globally right after accessing them remotely
-        random.shuffle(valid_files)
-        sample = valid_files[:8]
+        self._file_rng.shuffle(valid_files)
+        sample = valid_files
 
         # sends to the ProgressiveStreamer the total number of files
         # (required for latency picking)
@@ -96,7 +105,7 @@ class Middleware:
         # ---STEP 2---
         # processing first n files to obtain the unified schema
         processor = SchemaInferer(
-            urls=select_schema_sample(valid_files), block_size=50_000
+            urls=select_schema_sample(valid_files), chunk_size=50_000
         )
         unified_schema, convert_opts = await processor.process()
 
@@ -135,6 +144,24 @@ class Middleware:
         )
         return readers, unified_schema
 
+    def _add_ids(self, chunk: RecordBatch) -> RecordBatch:
+        """
+        Adds a unique ID to each row in the chunk.
+        This is used to track the source of each chunk for benchmarking.
+        Args:
+            chunk (RecordBatch): The chunk to which IDs will be added.
+        """
+        ids = pa.array(
+            list(itertools.islice(self._global_id, chunk.num_rows)),
+            type=pa.int64()
+        )
+        # adds the ID column to the chunk
+        chunk = RecordBatch.from_arrays(
+            [ids] + chunk.columns,
+            names=['__id__'] + chunk.schema.names
+        )
+        return chunk
+
     async def _open_and_read_first(
         self,
         rid: int,
@@ -143,24 +170,40 @@ class Middleware:
         skip_header: int = 1,
     ) -> tuple[int, pa_csv.CSVStreamingReader, pa.RecordBatch]:
         """
-        Opens a CSVStreamingReader with unified convert options
-        and reads the first chunk.
+        Opens a CSVStreamingReader with unified convert options,
+        reads the first chunk, and adds a unique ID to each row.
         """
         start = time.perf_counter()
         wrapper = fsspec.open(url, mode="rb", compression="bz2")
         f = await asyncio.to_thread(wrapper.open)
         reader = pa_csv.open_csv(
             f,
-            build_read_options(50_000, skip_rows=skip_header),
+            build_read_options(self.chunk_size, skip_rows=skip_header),
             build_parse_options(),
             convert_options=convert_opts,
         )
         chunk = await asyncio.to_thread(reader.read_next_batch)
+        # assigns a unique ID to each chunk using the helper
+        chunk = self._add_ids(chunk)
         logger.info(
             f"\n[Middleware] Initialized reader {rid} ({url}) " +
             f"in {time.perf_counter() - start:.3f}s"
         )
         return rid, reader, chunk
+
+    def _safe_read(self, reader) -> Optional[RecordBatch]:
+        """
+        Safely reads the next batch from the reader,
+        handling StopIteration if the reader is exhausted.
+        Args:
+            reader (pa_csv.CSVStreamingReader): The reader to read from.
+        Returns:
+            Optional[pa.RecordBatch]: The next batch, or None if exhausted.
+        """
+        try:
+            return reader.read_next_batch()
+        except StopIteration:
+            return None
 
     async def stream_next_chunks(
         self,
@@ -175,20 +218,20 @@ class Middleware:
         """
         ids = deque(sorted(readers))
         reader_done = set()
-        start_time = time.perf_counter()
-        while time.perf_counter() - start_time < deadline:
+        while True:
             if len(reader_done) == len(readers):
                 logger.info("\n[STREAM] All readers exhausted.")
                 break
             rid = ids.popleft()
             reader = readers[rid]
-            try:
-                # read_next_batch() is a blocking operation
-                # and needs to be put in another thread
-                chunk = await asyncio.to_thread(reader.read_next_batch)
-            except StopIteration:
+            # read_next_batch() runs in a thread,
+            # but we catch StopIteration there
+            chunk = await asyncio.to_thread(self._safe_read, reader)
+            if chunk is None:
                 reader_done.add(rid)
                 continue
+            # assigns a unique ID to each chunk
+            chunk = self._add_ids(chunk)
             if chunk.num_rows:
                 await queue.put((rid, shuffle_arrow_rows(chunk)))
                 ids.append(rid)

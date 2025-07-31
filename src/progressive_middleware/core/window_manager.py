@@ -1,7 +1,7 @@
 import logging
 import time
 from collections import defaultdict
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 from pyarrow import RecordBatch
 
@@ -13,12 +13,16 @@ class WindowManager:
     Handles window timing, buffering, and expiration stats.
     """
 
-    def __init__(self, latency: float, short_latency: float) -> None:
+    def __init__(
+        self,
+        latency: float,
+        short_latency: Optional[float] = None
+    ) -> None:
         """
         Initializes the WindowManager with specified latencies.
         Args:
             latency (float): standard window duration in seconds.
-            short_latency (float): shorter window duration in seconds.
+            short_latency (Optional[float]): shorter duration in seconds.
         """
         self.latency = latency
         self.short_latency = short_latency
@@ -28,6 +32,10 @@ class WindowManager:
         self.buffer: List[Tuple[int, RecordBatch]] = []
         self.reader_counts = defaultdict(int)
 
+    @property
+    def last_window_size(self) -> int:
+        return len(self.buffer)
+
     def current_timeout(self) -> float | None:
         """
         Returns the current timeout based on the latency settings.
@@ -35,7 +43,10 @@ class WindowManager:
         if self.window_start is None:
             return None
         elapsed = time.perf_counter() - self.window_start
-        curr_lat = self.short_latency if self.using_short else self.latency
+        if self.using_short and self.short_latency is not None:
+            curr_lat = self.short_latency
+        else:
+            curr_lat = self.latency
         return max(0, curr_lat - elapsed)
 
     def set_shorter_latency(
@@ -71,7 +82,10 @@ class WindowManager:
         if self.window_start is None:
             return False
         elapsed = time.perf_counter() - self.window_start
-        limit = self.short_latency if self.using_short else self.latency
+        if self.using_short and self.short_latency is not None:
+            limit = self.short_latency
+        else:
+            limit = self.latency
         return elapsed >= limit
 
     def has_batches(self) -> bool:
@@ -96,6 +110,8 @@ class WindowManager:
         logger.info("\n[STREAM] ----------------------")
 
         old_buf = self.buffer.copy()
+        size = len(self.buffer)
+        self._last_window_size = size
         self.buffer.clear()
         self.reader_counts.clear()
         self.window_start = None

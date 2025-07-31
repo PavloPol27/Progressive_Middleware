@@ -33,10 +33,9 @@ async def stream_chunks(request: StreamRequest):
         logger.info(f"Received streaming request for URL: {request.url}")
         streamer = ProgressiveStreamer(
             url=str(request.url),
-            seed=request.seed,
-            latency=0.5,
-            short_latency=0.05,
-            target_bytes=1_000_000,
+            files_mix_seed=request.seed,
+            latency=5.0,
+            short_latency=2.0,
         )
         # TO DO:
         # replace StreamingResponse with web socket to handle real-time updates
