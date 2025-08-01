@@ -92,8 +92,7 @@ class WindowManager:
         """
         Check if there are any batches in the current window buffer.
         """
-        if self.window_start is None:
-            return bool(self.buffer)
+        return bool(self.buffer)
 
     def on_window_expire(self) -> List[Tuple[int, RecordBatch]]:
         """

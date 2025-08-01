@@ -20,11 +20,11 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # experiment parameters
-DATA_URL = "https://www.aviz.fr/nyc-taxi/green_tripdata*.csv.bz2"
-EXPERIMENT_LATENCY = 5.0
-EXPERIMENT_CHUNK_SIZE = 2_000_000  # bytes per chunk
+DATA_URL = "https://storage.googleapis.com/pegasius27/green_tripdata_*.csv.bz2"
+EXPERIMENT_LATENCY = 0.5
+EXPERIMENT_CHUNK_SIZE = 100_000  # bytes per chunk
 
-s, T = 10, 1  # samples, runs
+s, T = 10, 2  # samples, runs
 N_ROWS = 18_029_057  # dataset size
 
 # s random samples
@@ -118,14 +118,18 @@ def estimate_Q_over_windows(W, samples, window_hits, T):
 
 def main():
     # T independent experiments
+    start = time.perf_counter()
     for t in range(T):
-        start = time.perf_counter()
+        start_experiment = time.perf_counter()
         positions = asyncio.run(run_stream_and_collect())
-        end = time.perf_counter()
-        logger.info(f"Run {t+1}/{T} took {end - start:.2f} seconds")
+        end_experiment = time.perf_counter()
+        logger.info(f"Run {t+1}/{T} took {end_experiment - start_experiment:.2f} seconds")
         # merging into global
         for i, js in positions.items():
             all_positions[i].extend(js)
+
+    end = time.perf_counter()
+    logger.info(f"Total experiment took {end - start:.2f} seconds")
 
     Q1 = estimate_Q_rows(N_ROWS, samples, all_positions, T)
 

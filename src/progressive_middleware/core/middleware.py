@@ -7,6 +7,7 @@ from collections import deque
 from typing import Dict, Optional
 
 import fsspec
+import gcsfs
 import pyarrow as pa
 import pyarrow.csv as pa_csv
 from pyarrow import RecordBatch
@@ -17,6 +18,7 @@ from .utils import (
     build_read_options,
     select_schema_sample,
     shuffle_arrow_rows,
+    extract_file_id,
 )
 
 logger = logging.getLogger(__name__)
@@ -38,7 +40,8 @@ class Middleware:
     """
 
     def __init__(
-        self, base_url: str,
+        self,
+        base_url: str,
         files_mix_seed: Optional[int] = None,
         chunk_size: int = 100_000
     ) -> None:
@@ -53,7 +56,18 @@ class Middleware:
         self.base_url = base_url
         self.files_mix_seed = files_mix_seed
         self.chunk_size = chunk_size
-        self.fs = fsspec.filesystem("http")
+
+        if base_url.startswith("https://storage.googleapis.com/"):
+            self.protocol = "gcs"
+            self.normalized_glob = base_url.replace("https://storage.googleapis.com/", "")
+            self.fs = fsspec.filesystem("gcs")
+        elif base_url.startswith("http://") or base_url.startswith("https://"):
+            self.protocol = "http"
+            self.normalized_glob = base_url
+            self.fs = fsspec.filesystem("http")
+        else:
+            raise ValueError(f"Unsupported URL: {base_url}")
+
         if files_mix_seed is None:
             self._file_rng = random.Random()
         else:
@@ -76,11 +90,12 @@ class Middleware:
         """
         # ---STEP 1---
         # access all the files that match the glob pattern
-        glob_files = self.fs.glob(self.base_url)
+        raw_files = self.fs.glob(self.normalized_glob)
         logger.info(
-            f"\n[Middleware] Found {len(glob_files)} files matching " +
+            f"\n[Middleware] Found {len(raw_files)} files matching " +
             f"the pattern: {self.base_url}"
         )
+
         valid_files = [
             "https://www.aviz.fr/nyc-taxi/green_tripdata_2015-07.csv.bz2",
             "https://www.aviz.fr/nyc-taxi/green_tripdata_2015-08.csv.bz2",
@@ -95,8 +110,17 @@ class Middleware:
             "https://www.aviz.fr/nyc-taxi/green_tripdata_2016-05.csv.bz2",
             "https://www.aviz.fr/nyc-taxi/green_tripdata_2016-06.csv.bz2",
         ]
-        self._file_rng.shuffle(valid_files)
-        sample = valid_files
+        if self.protocol == "gcs":
+            glob_files = [f"gs://{f}" for f in raw_files]
+        else:
+            glob_files = valid_files
+
+        self._file_rng.shuffle(glob_files)
+        sample = glob_files
+        self.reader_id_to_file_id = {
+            idx: extract_file_id(url)
+            for idx, url in enumerate(sample)
+        }
 
         # sends to the ProgressiveStreamer the total number of files
         # (required for latency picking)
@@ -105,7 +129,7 @@ class Middleware:
         # ---STEP 2---
         # processing first n files to obtain the unified schema
         processor = SchemaInferer(
-            urls=select_schema_sample(valid_files), chunk_size=50_000
+            urls=select_schema_sample(glob_files), chunk_size=50_000
         )
         unified_schema, convert_opts = await processor.process()
 
@@ -229,13 +253,13 @@ class Middleware:
             chunk = await asyncio.to_thread(self._safe_read, reader)
             if chunk is None:
                 reader_done.add(rid)
+                logger.info(f"[STREAM] Reader #{rid} fully exhausted.")
                 continue
-            # assigns a unique ID to each chunk
+
             chunk = self._add_ids(chunk)
-            if chunk.num_rows:
+            if chunk.num_rows > 0:
                 await queue.put((rid, shuffle_arrow_rows(chunk)))
-                ids.append(rid)
-            # await asyncio.sleep(0)
+            ids.append(rid)
 
         # sending EOS signal to the queue
         await queue.put(None)

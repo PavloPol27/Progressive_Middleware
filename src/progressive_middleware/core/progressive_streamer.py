@@ -29,7 +29,7 @@ class ProgressiveStreamer:
         chunk_size: int = 100_000,
         window_callback: Callable[
             [int, List[Tuple[int, RecordBatch]]], None
-        ] | None = None
+        ] | None = None,
     ) -> None:
         self.url = url
         self.files_mix_seed = files_mix_seed
@@ -39,6 +39,7 @@ class ProgressiveStreamer:
         self._window_callback = window_callback
 
         # Metrics
+        self.total_rows = 0
         self.reader_chunks_total = defaultdict(int)
         self.reader_rows_total = defaultdict(int)
         self.reader_bytes_total = defaultdict(int)
@@ -76,14 +77,19 @@ class ProgressiveStreamer:
         Initialize queue, middleware, window manager,
         readers, schema, and background task.
         """
-        queue = asyncio.Queue() # possible size to test
-        middleware = Middleware(self.url, self.files_mix_seed, self.chunk_size)
+        queue = asyncio.Queue(16) # possible size to test
+        middleware = Middleware(
+            self.url,
+            self.files_mix_seed,
+            self.chunk_size
+        )
         window_manager = WindowManager(self.latency, self.short_latency)
 
         # initialization of all readers (number of readers + first chunks)
         expected_readers, unified_schema = await middleware.create_readers(
             queue
         )
+        self.reader_id_to_file_id = middleware.reader_id_to_file_id
         id_field = field("__id__", pa.int64())
         unified_schema = schema([id_field] + list(unified_schema))
 
@@ -109,9 +115,10 @@ class ProgressiveStreamer:
         # computing window-level metrics
         t0 = time.perf_counter()
         window_size = len(buffer)
-        total_rows = sum(batch.num_rows for _, batch in buffer)
+        total_rows_buffer = sum(batch.num_rows for _, batch in buffer)
         self.window_chunks_counts.append(window_size)
-        self.window_rows_counts.append(total_rows)
+        self.window_rows_counts.append(total_rows_buffer)
+        self.total_rows += total_rows_buffer
 
         # per-reader metrics
         record_batches = []
@@ -141,11 +148,12 @@ class ProgressiveStreamer:
         """
         logger.info("\n[STREAM] ****** FINAL TOTALS ******")
         for rid in sorted(self.reader_chunks_total):
+            file_id = self.reader_id_to_file_id.get(rid, f"#{rid}")
             chunks = self.reader_chunks_total[rid]
             rows = self.reader_rows_total[rid]
             logger.info(
-                f"\n[STREAM] Reader #{rid}: {chunks} chunks, " +
-                f"{rows} rows"
+                f"\n[STREAM] Reader #{rid} (file: {file_id}): " +
+                f"{chunks} chunks, {rows} rows"
             )
 
         total_windows = len(self.window_chunks_counts)
@@ -159,6 +167,10 @@ class ProgressiveStreamer:
             avg_proc = sum(self.window_processing_times) / total_windows
             min_proc = min(self.window_processing_times)
             max_proc = max(self.window_processing_times)
+            logger.info(
+                "\n[STREAM] Total rows streamed: " +
+                f"{self.total_rows:,} rows"
+            )
             logger.info(
                 f"\n[STREAM] Average rows per window:   {avg_rows:.0f}"
             )
@@ -252,6 +264,9 @@ class ProgressiveStreamer:
             yield await self._process_window(
                 batch_window,
                 unified_schema
+            )
+            logger.info(
+                f"[Window {window_manager.window_counter} FINAL FLUSH]"
             )
 
         # makes sure background task completes

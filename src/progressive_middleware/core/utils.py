@@ -7,6 +7,8 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.csv as pa_csv
 import pyarrow.ipc as ipc
+import re
+from urllib.parse import urlparse
 
 
 def select_schema_sample(urls: List[str]) -> List[str]:
@@ -15,6 +17,13 @@ def select_schema_sample(urls: List[str]) -> List[str]:
     minimum = min(n, 5)  # minimum of 5 files, or less if total < 5
     sample_size = max(percentage, minimum)
     return urls[:sample_size]
+
+def extract_file_id(url: str) -> str:
+    """Extracts human-readable ID from URL,
+    e.g., '2016-06'."""
+    filename = urlparse(url).path.split("/")[-1]
+    match = re.search(r"\d{4}-\d{2}", filename)
+    return match.group(0) if match else filename.replace(".csv.bz2", "")
 
 
 def build_read_options(
