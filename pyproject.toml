@@ -1,28 +1,51 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
 [project]
 name = "progressive-middleware"
 version = "0.1.0"
 description = "Streaming and file management for data loading"
-authors = [
-    {name = "PavloPol27",email = "pavlo.poliuha@gmail.com"}
-]
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.9"
+authors = [
+    { name = "Pavlo Poliuha", email = "pavlo.poliuha@gmail.com" }
+]
 dependencies = [
-    "fsspec (>=2025.3.2,<2026.0.0)",
-    "polars (>=1.29.0,<2.0.0)",
-    "requests (>=2.32.3,<3.0.0)",
-    "aiohttp (>=3.11.18,<4.0.0)",
-    "psutil (>=7.0.0,<8.0.0)",
-    "pandas (>=2.2.3,<3.0.0)",
-    "pyarrow (>=20.0.0,<21.0.0)",
-    "pydantic (>=2.11.5,<3.0.0)",
-    "fastapi (>=0.115.12,<0.116.0)",
-    "uvicorn (>=0.34.2,<0.35.0)",
-    "matplotlib (>=3.10.3,<4.0.0)",
-    "seaborn (>=0.13.2,<0.14.0)"
+    "fsspec>=2025.3.2,<2026.0.0",
+    "polars>=1.29.0,<2.0.0",
+    "requests>=2.32.3,<3.0.0",
+    "aiohttp>=3.11.18,<4.0.0",
+    "psutil>=7.0.0,<8.0.0",
+    "pandas>=2.2.3,<3.0.0",
+    "pyarrow>=20.0.0,<21.0.0",
+    "pydantic>=2.11.5,<3.0.0",
+    "fastapi>=0.115.12,<0.116.0",
+    "uvicorn>=0.34.2,<0.35.0",
+    "ruff>=0.7.0",
+    "gcsfs"
 ]
 
+[project.scripts]
+stream-middleware = "progressive_middleware.main:main"
 
-[build-system]
-requires = ["poetry-core>=2.0.0,<3.0.0"]
-build-backend = "poetry.core.masonry.api"
+[tool.hatch.envs.dev]
+env-vars = { PYTHONPATH = "src" }
+
+[tool.hatch.envs.dev.scripts]
+dev-server = "uvicorn progressive_middleware.main:app --host 0.0.0.0 --port 8001 --reload"
+lint = "ruff check src/ tests/"
+lint-fix = "ruff check src/ tests/ --fix"
+
+[tool.ruff]
+line-length = 79
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I"]
+
+[tool.hatch.build]
+sources = ["src"]
+
+[tool.hatch.metadata]
+allow-direct-references = true
