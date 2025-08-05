@@ -21,7 +21,6 @@ class StreamRequest(BaseModel):
     """
 
     url: HttpUrl
-    seed: Optional[int] = None
 
 
 @router.post("/stream")
@@ -33,7 +32,7 @@ async def stream_chunks(request: StreamRequest):
         logger.info(f"Received streaming request for URL: {request.url}")
         streamer = ProgressiveStreamer(
             url=str(request.url),
-            files_mix_seed=request.seed,
+            files_mix_seed=42,
             latency=5.0,
             short_latency=2.0,
         )

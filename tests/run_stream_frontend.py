@@ -3,8 +3,7 @@ import requests
 
 headers = {"Content-Type": "application/json"}
 data_ = (
-    '{"url": "https://www.aviz.fr/nyc-taxi/green_tripdata*.csv.bz2", '
-    '"seed": 42}'
+    '{"url": "https://www.aviz.fr/nyc-taxi/green_tripdata*.csv.bz2"}'
 )
 req = requests.post(
     "http://127.0.0.1:8000/stream",
@@ -19,8 +18,6 @@ while True:
     print("==============")
     try:
         with pa.ipc.open_stream(buf) as reader:
-            # schema = reader.schema
-            # print(schema)
             batches = [b for b in reader]
             if not len(batches):
                 print("There are no batches here! ")
@@ -31,6 +28,6 @@ while True:
         counter += 1
     except (
         pa.lib.ArrowInvalid
-    ):  # Tried reading schema message, was null or length 0
+    ): 
         break
 print("bytes read finally:", buf.tell())

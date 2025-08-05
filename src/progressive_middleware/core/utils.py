@@ -1,17 +1,25 @@
 import io
+import re
 from collections import defaultdict
 from math import ceil
 from typing import List, Tuple, Union
+from urllib.parse import urlparse
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.csv as pa_csv
 import pyarrow.ipc as ipc
-import re
-from urllib.parse import urlparse
 
 
 def select_schema_sample(urls: List[str]) -> List[str]:
+    """
+    Selects a sample of URLs for schema inference.
+    Returns a list of URLs to be used for schema inference.
+    Args:
+        urls (List[str]): List of URLs to select from.
+    Returns:
+        List[str]: Sampled URLs.
+    """
     n = len(urls)
     percentage = ceil(0.3 * n)  # 30% of total files
     minimum = min(n, 5)  # minimum of 5 files, or less if total < 5
@@ -19,8 +27,9 @@ def select_schema_sample(urls: List[str]) -> List[str]:
     return urls[:sample_size]
 
 def extract_file_id(url: str) -> str:
-    """Extracts human-readable ID from URL,
-    e.g., '2016-06'."""
+    """Extracts file name ID from URL,
+    e.g., '2016-06'.
+    """
     filename = urlparse(url).path.split("/")[-1]
     match = re.search(r"\d{4}-\d{2}", filename)
     return match.group(0) if match else filename.replace(".csv.bz2", "")
@@ -30,7 +39,7 @@ def build_read_options(
     block_size: int, skip_rows: int = 0
 ) -> pa_csv.ReadOptions:
     """
-    Creates ReadOptions for the Arrow CSV reader
+    Builds ReadOptions for the Arrow CSV reader
     with given block size and skip_rows parameters.
     """
     return pa_csv.ReadOptions(
@@ -42,7 +51,7 @@ def build_read_options(
 
 def build_parse_options() -> pa_csv.ParseOptions:
     """
-    Create ParseOptions for the Arrow CSV reader.
+    Builds ParseOptions for the Arrow CSV reader.
     """
     return pa_csv.ParseOptions(
         delimiter=",",
@@ -55,13 +64,13 @@ def build_parse_options() -> pa_csv.ParseOptions:
 def build_convert_options(
         unified: pa.Schema
 ) -> pa_csv.ConvertOptions:
-        """
-        Builds ConvertOptions to enforce the unified schema during CSV read.
-        """
-        return pa_csv.ConvertOptions(
-            column_types={field.name: field.type for field in unified},
-            include_columns=list(unified.names),
-        )
+    """
+    Builds ConvertOptions to enforce the unified schema during CSV read.
+    """
+    return pa_csv.ConvertOptions(
+        column_types={field.name: field.type for field in unified},
+        include_columns=list(unified.names),
+    )
 
 
 def find_null_only_columns(
@@ -109,7 +118,9 @@ def shuffle_arrow_rows(
 
 
 def serialize_batch(batch: pa.RecordBatch) -> bytes:
-    """Serialize a RecordBatch into Arrow-IPC bytes."""
+    """
+    Serializes a RecordBatch into Arrow-IPC bytes.
+    """
     sink = io.BytesIO()
     with ipc.RecordBatchStreamWriter(sink, batch.schema) as writer:
         writer.write_batch(batch)
@@ -118,7 +129,7 @@ def serialize_batch(batch: pa.RecordBatch) -> bytes:
 
 def serialize_table(table: pa.Table) -> bytes:
     """
-    Serialize an entire Arrow Table into one IPC byte stream.
+    Serializes an entire Arrow Table into one IPC byte stream.
     """
     sink = io.BytesIO()
     # opens a stream writer that can write whole tables

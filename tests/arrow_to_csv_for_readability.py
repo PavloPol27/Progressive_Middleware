@@ -6,7 +6,7 @@ def arrow_to_csv_with_pandas(
     arrow_path: str, csv_path: str, n: int = None
 ) -> None:
     """
-    Reads an Arrow‐IPC file (file or stream) into a pandas DataFrame,
+    Reads an Arrow-IPC file (file or stream) into a pandas DataFrame,
     then writes either the first n rows (if n is set)
     or the entire table to CSV.
     """

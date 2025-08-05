@@ -4,14 +4,22 @@ import time
 from collections import defaultdict
 from typing import AsyncIterator, Callable, List, Optional, Tuple
 
+import numpy as np
 import pyarrow as pa
+import pyarrow.compute as pc
 from pyarrow import RecordBatch, field, schema
 
 from .middleware import Middleware
 from .utils import serialize_table, shuffle_arrow_rows
 from .window_manager import WindowManager
 
+# logging.getLogger(__name__).disabled = True
 logger = logging.getLogger(__name__)
+
+# FOR TESTING PURPOSES
+# This dictionary will store the number of times each sample
+# has been "landed" in a window across all runs.
+landing_counts = defaultdict(lambda: defaultdict(int))
 
 
 class ProgressiveStreamer:
@@ -27,22 +35,27 @@ class ProgressiveStreamer:
         latency: float = 0.5,
         short_latency: Optional[float] = None,
         chunk_size: int = 100_000,
+        # FOR TESTING PURPOSES
         window_callback: Callable[
             [int, List[Tuple[int, RecordBatch]]], None
         ] | None = None,
+        sample_ids: set[int] = None
+        # ---------------------
     ) -> None:
         self.url = url
         self.files_mix_seed = files_mix_seed
         self.latency = latency
         self.short_latency = short_latency
         self.chunk_size = chunk_size
+        # FOR TESTING PURPOSES
         self._window_callback = window_callback
+        self.sample_ids = sample_ids or set()
+        # ---------------------
 
         # Metrics
         self.total_rows = 0
         self.reader_chunks_total = defaultdict(int)
         self.reader_rows_total = defaultdict(int)
-        self.reader_bytes_total = defaultdict(int)
         self.window_chunks_counts: List[int] = []
         self.window_rows_counts: List[int] = []
         self.window_processing_times: List[float] = []
@@ -77,7 +90,7 @@ class ProgressiveStreamer:
         Initialize queue, middleware, window manager,
         readers, schema, and background task.
         """
-        queue = asyncio.Queue(16) # possible size to test
+        queue = asyncio.Queue()  # possible size to test
         middleware = Middleware(
             self.url,
             self.files_mix_seed,
@@ -89,9 +102,12 @@ class ProgressiveStreamer:
         expected_readers, unified_schema = await middleware.create_readers(
             queue
         )
+
+        # FOR TESTING PURPOSES
         self.reader_id_to_file_id = middleware.reader_id_to_file_id
         id_field = field("__id__", pa.int64())
         unified_schema = schema([id_field] + list(unified_schema))
+        # ---------------------
 
         bg_task = self._start_background_streaming_task(
             middleware, expected_readers, queue
@@ -102,7 +118,8 @@ class ProgressiveStreamer:
     async def _process_window(
         self,
         buffer: List[Tuple[int, pa.RecordBatch]],
-        unified_schema: pa.Schema
+        unified_schema: pa.Schema,
+        wid: int
     ) -> List[bytes]:
         """
         Shuffles & serializes the current buffer,
@@ -137,6 +154,27 @@ class ProgressiveStreamer:
 
         # shuffles rows and serialize entire table
         shuffled_table = shuffle_arrow_rows(table)
+
+        # ---------- FOR TESTING PURPOSES -----------------
+        # cumulative rows _before_ this window:
+        window_start = sum(self.window_rows_counts) - total_rows_buffer
+
+        # extracts the shuffled list of IDs:
+        # st = time.perf_counter()
+        id_col = shuffled_table.column("__id__")
+        mask = pc.is_in(id_col, value_set=pa.array(list(self.sample_ids)))
+        # converts mask and IDs to NumPy arrays
+        id_np = id_col.to_numpy(zero_copy_only=False)
+        mask_np = mask.to_numpy(zero_copy_only=False)
+        # finds positions and matching IDs
+        hits = np.nonzero(mask_np)[0]
+        hit_ids = id_np[mask_np]
+        # loops over only the hits
+        for rel_pos, oid in zip(hits, hit_ids):
+            final_pos = window_start + int(rel_pos)
+            landing_counts[oid][final_pos] += 1
+        # -------------------------------------------------
+
         raw_byte_stream_table = serialize_table(shuffled_table)
         dt = time.perf_counter() - t0
         self.window_processing_times.append(dt)
@@ -144,9 +182,9 @@ class ProgressiveStreamer:
 
     def _final_stats(self) -> None:
         """
-        Log per-reader totals and overall window averages.
+        Logs per-reader totals and overall window averages.
         """
-        logger.info("\n[STREAM] ****** FINAL TOTALS ******")
+        # logger.info("\n[STREAM] ****** FINAL TOTALS ******")
         for rid in sorted(self.reader_chunks_total):
             file_id = self.reader_id_to_file_id.get(rid, f"#{rid}")
             chunks = self.reader_chunks_total[rid]
@@ -217,10 +255,14 @@ class ProgressiveStreamer:
                 # shuffles the buffer and yield serialized chunks
                 batch_window = window_manager.on_window_expire()
                 wid = window_manager.window_counter  # current window ID
+                # FOR TESTING PURPOSES
                 if self._window_callback:
                     self._window_callback(wid, batch_window)
+                # ---------------------
                 yield await self._process_window(
-                    batch_window, unified_schema
+                    batch_window,
+                    unified_schema,
+                    wid
                 )
                 continue
 
@@ -231,7 +273,7 @@ class ProgressiveStreamer:
             tag, payload = item
             if tag == "__metadata__":  # metadata message
                 expected_readers = payload["num_readers"]
-                logger.info(f"{expected_readers} readers expected.")
+                # logger.info(f"{expected_readers} readers expected.")
                 continue
 
             # Data chunk
@@ -248,29 +290,35 @@ class ProgressiveStreamer:
             if window_manager.is_expired():
                 batch_window = window_manager.on_window_expire()
                 wid = window_manager.window_counter
+                # FOR TESTING PURPOSES
                 if self._window_callback:
                     self._window_callback(wid, batch_window)
+                # ---------------------
                 yield await self._process_window(
                     batch_window,
-                    unified_schema
+                    unified_schema,
+                    wid
                 )
 
         # final emit after EOS
         if window_manager.has_batches():
             batch_window = window_manager.on_window_expire()
             wid = window_manager.window_counter
+            # FOR TESTING PURPOSES
             if self._window_callback:
                 self._window_callback(wid, batch_window)
+            # ---------------------
             yield await self._process_window(
                 batch_window,
-                unified_schema
+                unified_schema,
+                wid
             )
-            logger.info(
-                f"[Window {window_manager.window_counter} FINAL FLUSH]"
-            )
+            # logger.info(
+            #     f"[Window {window_manager.window_counter} FINAL FLUSH]"
+            # )
 
         # makes sure background task completes
         await bg_task
 
         # final aggregated statistics
-        self._final_stats()
+        # self._final_stats()
