@@ -20,7 +20,7 @@ def fisher_yates(array):
 
 # Plot 1: Full Fisher-Yates shuffle on 100 elements
 n1 = 60
-iterations1 = 1000
+iterations1 = 1
 counts1 = np.zeros((n1, n1), dtype=int)
 indices1 = list(range(1, n1 + 1))
 
@@ -77,8 +77,8 @@ sns.heatmap(
     },
 )
 plt.title(
-    "Shuffle Bias Matrix (Full Fisher-Yates Shuffle," +
-    f" 60 Elements, {iterations1} Iterations)"
+    "Shuffle Bias Matrix \nFull Fisher-Yates Shuffle," +
+    f" 60 Elements, {iterations1} Independent Run"
 )
 plt.xlabel("Final Position (j)")
 plt.ylabel("Original Value (i)")
