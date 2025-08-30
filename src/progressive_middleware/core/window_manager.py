@@ -36,7 +36,7 @@ class WindowManager:
     def last_window_size(self) -> int:
         return len(self.buffer)
 
-    def current_timeout(self) -> float | None:
+    def get_current_timeout(self) -> float | None:
         """
         Returns the current timeout based on the latency settings.
         """
@@ -75,7 +75,7 @@ class WindowManager:
         self.buffer.append((reader_id, batch))
         self.reader_counts[reader_id] += 1
 
-    def is_expired(self) -> bool:
+    def check_window_is_expired(self) -> bool:
         """
         Checks if the current window has expired based on the set latency.
         """
@@ -88,7 +88,7 @@ class WindowManager:
             limit = self.latency
         return elapsed >= limit
 
-    def has_batches(self) -> bool:
+    def check_window_has_batches(self) -> bool:
         """
         Checks if there are any batches in the current window buffer.
         """

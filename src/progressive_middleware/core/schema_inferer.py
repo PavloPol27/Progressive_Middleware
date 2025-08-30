@@ -13,10 +13,12 @@ from .utils import (
     build_convert_options,
     build_parse_options,
     build_read_options,
-    find_null_only_columns,
+    find_and_drop_null_only_columns,
+    align_types_for_schema,
 )
 
 logger = logging.getLogger(__name__)
+logging.basicConfig(level=logging.INFO, force=True)
 
 
 class SchemaInferer:
@@ -34,6 +36,9 @@ class SchemaInferer:
         self.chunk_size = chunk_size
 
     def _cache_path(self) -> str:
+        """
+        Computes the cache file path based on the URLs.
+        """
         h = hashlib.md5("||".join(self.urls).encode()).hexdigest()
         return os.path.join(self.CACHE_DIR, f"{h}.bin")
 
@@ -48,9 +53,9 @@ class SchemaInferer:
         if os.path.exists(cache_file):
             with open(cache_file, "rb") as f:
                 schema = pickle.load(f)
-            # logger.info(
-            #     f"\n[SchemaInferer] Loaded schema from cache: {cache_file}"
-            # )
+            logger.info(
+                f"\n[SchemaInferer] Loaded schema from cache: {cache_file}"
+            )
             return schema
         return None
 
@@ -65,39 +70,29 @@ class SchemaInferer:
         os.makedirs(self.CACHE_DIR, exist_ok=True)
         with open(cache_file, "wb") as f:
             pickle.dump(schema, f)
-        # logger.info(
-        #     f"\n[SchemaInferer] Saved schema to cache: {cache_file}"
-        # )
+        logger.info(
+            f"\n[SchemaInferer] Saved schema to cache: {cache_file}"
+        )
 
-    async def _infer_for_one_file(
+    async def _infer_schema_for_one_file(
         self, url: str, file_id: int
     ) -> Tuple[int, str, pa.Schema, pa.RecordBatch]:
         """
         Infers schema and reads the first chunk from a single file.
         """
-        # ---STEP 1---
-        # opening (synchronous) first file lazily
-        # (do not actually open it, just the info
-        # how to open it later) into OpenFile bytes streaming format
-        # for example: <OpenFile url='https://...csv.bz2'>
         wrapper = fsspec.open(url, mode="rb", compression="bz2")
+        file = await asyncio.to_thread(wrapper.open)
 
-        # ---STEP 2---
-        # initialization of TCP connection and sending
-        # an HTTP GET request to open the stream
-        f = await asyncio.to_thread(wrapper.open)
-
-        # ---STEP 4---
         # instantiating a reader and retrieving schema + first chunk
         try:
             reader = pa_csv.open_csv(
-                f, build_read_options(self.chunk_size), build_parse_options()
+                file, build_read_options(self.chunk_size), build_parse_options()
             )
             chunk = await asyncio.to_thread(reader.read_next_batch)
         except Exception as e:
-            # logger.error(
-            #     f"\n[Infer][Error] file_id={file_id}, url={url}: {e!r}"
-            # )
+            logger.error(
+                f"\n[Infer][Error] file_id={file_id}, url={url}: {e!r}"
+            )
             raise RuntimeError(
                 f"\nFailed to parse {url!r} (file_id={file_id})"
             ) from e
@@ -111,20 +106,22 @@ class SchemaInferer:
         Returns:
             pa.Schema: The unified schema.
         """
-        results = await self.infer_schemas_and_batches()
-        schemas = [schema for (_id, _url, schema, _batch) in results]
-        unified = pa.unify_schemas(schemas)
-
-        # Drop null columns in every sample
-        to_drop = find_null_only_columns(results)
-        # logger.info(
-        #     f"\n[SchemaInferer] Dropping null-only columns: {to_drop}"
-        # )
-        keep = [
-            unified.field(name) for name in unified.names
-            if name not in to_drop
+        # infers schema for each of sample files
+        all_files_schemas = await self.infer_schemas_and_batches()
+        schemas = [
+            schema for (_id, _url, schema, _batch) in all_files_schemas
         ]
-        return pa.schema(keep)
+
+        # aligns types across all schemas
+        # by following a type hierarchy (string > timestamp > float > int)
+        common_schema = align_types_for_schema(schemas)
+
+        # drops null columns in a common schema
+        kept_columns = find_and_drop_null_only_columns(
+            all_files_schemas,
+            common_schema
+        )
+        return kept_columns
 
     async def infer_schemas_and_batches(
         self,
@@ -133,12 +130,12 @@ class SchemaInferer:
         Launches concurrent inference for each URL.
         """
         tasks = [
-            asyncio.create_task(self._infer_for_one_file(url, file_id))
+            asyncio.create_task(self._infer_schema_for_one_file(url, file_id))
             for file_id, url in enumerate(self.urls)
         ]
         return await asyncio.gather(*tasks)
 
-    async def process(self) -> tuple[pa.Schema, pa_csv.ConvertOptions]:
+    async def get_unified_schema(self) -> tuple[pa.Schema, pa_csv.ConvertOptions]:
         """
         Loads or infers a unified schema for the given CSV URLs, cache it,
         and build corresponding ConvertOptions.
@@ -147,28 +144,18 @@ class SchemaInferer:
             unified_schema: pa.Schema
             convert_options: pa_csv.ConvertOptions
         """
-        # logger.info(
-        #     "\n[SchemaInferer] Starting schema inference and reader setup..."
-        # )
-        # logger.info(
-        #     "\n[SchemaInferer] Loading or inferring schemas from cache..."
-        # )
+        logger.info(
+            "\n[SchemaInferer] Starting schema inference and reader setup..."
+        )
+        logger.info(
+            "\n[SchemaInferer] Loading or inferring schemas from cache..."
+        )
         cached = self._load_cached_schema()
         if cached is not None:
             return cached, build_convert_options(cached)
 
-        # start = time.perf_counter()
-        # logger.info("\n[SchemaInferer] No cache found, running inference...")
+        logger.info("\n[SchemaInferer] No cache found, running inference...")
         unified_schema = await self._unify_schema()
-        # duration = time.perf_counter() - start
-        # logger.info(
-        #     f"\n[SchemaInferer] Inference & unification took {duration:.3f}s"
-        # )
-
-        # logger.info(
-        #     f"\n[SchemaInferer] Unified schema from {self.urls} " +
-        #     f"input schemas: \n{unified_schema}"
-        # )
 
         # saving the unified schema to cache for future runs
         self._save_schema_cache(unified_schema)

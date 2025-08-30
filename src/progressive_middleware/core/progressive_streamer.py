@@ -1,7 +1,9 @@
 import asyncio
 import logging
 import time
+import sys
 from collections import defaultdict
+import traceback
 from typing import AsyncIterator, Callable, List, Optional, Tuple
 
 import numpy as np
@@ -13,7 +15,6 @@ from .middleware import Middleware
 from .utils import serialize_table, shuffle_arrow_rows
 from .window_manager import WindowManager
 
-# logging.getLogger(__name__).disabled = True
 logger = logging.getLogger(__name__)
 
 # FOR TESTING PURPOSES
@@ -48,8 +49,8 @@ class ProgressiveStreamer:
         self.short_latency = short_latency
         self.chunk_size = chunk_size
         # FOR TESTING PURPOSES
-        self._window_callback = window_callback
-        self.sample_ids = sample_ids or set()
+        # self._window_callback = window_callback
+        # self.sample_ids = sample_ids or set()
         # ---------------------
 
         # Metrics
@@ -79,6 +80,9 @@ class ProgressiveStreamer:
                         "\n[STREAM] Background task failed with exception: %s",
                         exc,
                     )
+                    # logs the traceback
+                    traceback.print_exception(type(exc), exc, exc.__traceback__)
+                    sys.exit(1)
             except asyncio.CancelledError:
                 logger.warning("\n[STREAM] Background task was cancelled.")
 
@@ -90,7 +94,7 @@ class ProgressiveStreamer:
         Initialize queue, middleware, window manager,
         readers, schema, and background task.
         """
-        queue = asyncio.Queue()  # possible size to test
+        queue = asyncio.Queue()
         middleware = Middleware(
             self.url,
             self.files_mix_seed,
@@ -104,9 +108,9 @@ class ProgressiveStreamer:
         )
 
         # FOR TESTING PURPOSES
-        self.reader_id_to_file_id = middleware.reader_id_to_file_id
-        id_field = field("__id__", pa.int64())
-        unified_schema = schema([id_field] + list(unified_schema))
+        # self.reader_id_to_file_id = middleware.reader_id_to_file_id
+        # id_field = field("__id__", pa.int64())
+        # unified_schema = schema([id_field] + list(unified_schema))
         # ---------------------
 
         bg_task = self._start_background_streaming_task(
@@ -157,27 +161,27 @@ class ProgressiveStreamer:
 
         # ---------- FOR TESTING PURPOSES -----------------
         # cumulative rows _before_ this window:
-        window_start = sum(self.window_rows_counts) - total_rows_buffer
+        # window_start = sum(self.window_rows_counts) - total_rows_buffer
 
         # extracts the shuffled list of IDs:
         # st = time.perf_counter()
-        id_col = shuffled_table.column("__id__")
-        mask = pc.is_in(id_col, value_set=pa.array(list(self.sample_ids)))
-        # converts mask and IDs to NumPy arrays
-        id_np = id_col.to_numpy(zero_copy_only=False)
-        mask_np = mask.to_numpy(zero_copy_only=False)
-        # finds positions and matching IDs
-        hits = np.nonzero(mask_np)[0]
-        hit_ids = id_np[mask_np]
-        # loops over only the hits
-        for rel_pos, oid in zip(hits, hit_ids):
-            final_pos = window_start + int(rel_pos)
-            landing_counts[oid][final_pos] += 1
+        # id_col = shuffled_table.column("__id__")
+        # mask = pc.is_in(id_col, value_set=pa.array(list(self.sample_ids)))
+        # # converts mask and IDs to NumPy arrays
+        # id_np = id_col.to_numpy(zero_copy_only=False)
+        # mask_np = mask.to_numpy(zero_copy_only=False)
+        # # finds positions and matching IDs
+        # hits = np.nonzero(mask_np)[0]
+        # hit_ids = id_np[mask_np]
+        # # loops over only the hits
+        # for rel_pos, oid in zip(hits, hit_ids):
+        #     final_pos = window_start + int(rel_pos)
+        #     landing_counts[oid][final_pos] += 1
         # -------------------------------------------------
 
         raw_byte_stream_table = serialize_table(shuffled_table)
-        dt = time.perf_counter() - t0
-        self.window_processing_times.append(dt)
+        # dt = time.perf_counter() - t0
+        # self.window_processing_times.append(dt)
         return raw_byte_stream_table
 
     def _final_stats(self) -> None:
@@ -247,17 +251,17 @@ class ProgressiveStreamer:
 
         while True:
             # attempts to get next item or timeout
-            timeout = window_manager.current_timeout()
+            timeout = window_manager.get_current_timeout()
             try:
                 item = await asyncio.wait_for(queue.get(), timeout=timeout)
             except asyncio.TimeoutError:
                 # window expired
-                # shuffles the buffer and yield serialized chunks
+                # shuffles the buffer and yields serialized chunks
                 batch_window = window_manager.on_window_expire()
                 wid = window_manager.window_counter  # current window ID
                 # FOR TESTING PURPOSES
-                if self._window_callback:
-                    self._window_callback(wid, batch_window)
+                # if self._window_callback:
+                #     self._window_callback(wid, batch_window)
                 # ---------------------
                 yield await self._process_window(
                     batch_window,
@@ -270,14 +274,12 @@ class ProgressiveStreamer:
             if item is None:
                 break
 
-            tag, payload = item
+            tag, body = item
             if tag == "__metadata__":  # metadata message
-                expected_readers = payload["num_readers"]
-                # logger.info(f"{expected_readers} readers expected.")
+                expected_readers = body["num_readers"]
                 continue
 
-            # Data chunk
-            reader_id, chunk = tag, payload
+            reader_id, chunk = tag, body
             first_chunks.add(reader_id)
             # window_manager changes latency once all first chunks arrive
             window_manager.set_shorter_latency(
@@ -287,12 +289,12 @@ class ProgressiveStreamer:
             window_manager.add_batch_to_buffer(reader_id, chunk)
 
             # if window expired, emits the buffer immediately
-            if window_manager.is_expired():
+            if window_manager.check_window_is_expired():
                 batch_window = window_manager.on_window_expire()
                 wid = window_manager.window_counter
                 # FOR TESTING PURPOSES
-                if self._window_callback:
-                    self._window_callback(wid, batch_window)
+                # if self._window_callback:
+                #     self._window_callback(wid, batch_window)
                 # ---------------------
                 yield await self._process_window(
                     batch_window,
@@ -301,12 +303,12 @@ class ProgressiveStreamer:
                 )
 
         # final emit after EOS
-        if window_manager.has_batches():
+        if window_manager.check_window_has_batches():
             batch_window = window_manager.on_window_expire()
             wid = window_manager.window_counter
             # FOR TESTING PURPOSES
-            if self._window_callback:
-                self._window_callback(wid, batch_window)
+            # if self._window_callback:
+            #     self._window_callback(wid, batch_window)
             # ---------------------
             yield await self._process_window(
                 batch_window,

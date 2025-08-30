@@ -25,7 +25,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # experiment parameters
-DATA_URL = "https://storage.googleapis.com/pegasius27/green_tripdata_*.csv.bz2"
+DATA_URL = "https://www.aviz.fr/nyc-taxi/green_tripdata_*.csv.bz2"
 EXPERIMENT_LATENCY = 0.5
 EXPERIMENT_CHUNK_SIZE = 100_000  # bytes per chunk
 
@@ -49,13 +49,13 @@ all_window_sizes = []
 all_window_ids   = []
 
 # callback to capture windows
-def window_callback(wid, buffer):
-    # recording window total row-count
-    k = sum(batch.num_rows for _, batch in buffer)
-    all_window_sizes.append(k)
+# def window_callback(wid, buffer):
+#     # recording window total row-count
+#     k = sum(batch.num_rows for _, batch in buffer)
+#     all_window_sizes.append(k)
 
-    # recording to count windows
-    all_window_ids.append(wid)
+#     # recording to count windows
+#     all_window_ids.append(wid)
 
 #  single run streamer
 async def run_stream_and_collect():
@@ -64,7 +64,7 @@ async def run_stream_and_collect():
         files_mix_seed=42,
         latency=EXPERIMENT_LATENCY,
         chunk_size=EXPERIMENT_CHUNK_SIZE,
-        window_callback=window_callback,
+        window_callback=None,
         sample_ids=samples,
     )
     async for _ in streamer.stream():
@@ -100,9 +100,9 @@ def dump_partial():
         "Partial stats dumped to experiments_stats_partial.json"
     )
 
-# register hotkey (Ctrl+S)
-keyboard.add_hotkey('ctrl+s', dump_partial)
-logger.info("Hotkey registered: Ctrl+S will dump partial results.")
+# # register hotkey (Ctrl+S)
+# keyboard.add_hotkey('ctrl+s', dump_partial)
+# logger.info("Hotkey registered: Ctrl+S will dump partial results.")
 
 
 def main():
@@ -170,28 +170,28 @@ def main():
         "final_positions": [r[1] for r in rows],
         "count": [r[2] for r in rows],
     })
-    logger.info(
-        "Processing landing counts took " +
-        f"{time.perf_counter() - start_time:.2f} seconds"
-    )
+    # logger.info(
+    #     "Processing landing counts took " +
+    #     f"{time.perf_counter() - start_time:.2f} seconds"
+    # )
 
-    params_str = f"{EXPERIMENT_LATENCY}_{EXPERIMENT_CHUNK_SIZE}_{T}_{s}"
-    base_dir = Path("../../tests") / "experiment_results" / params_str
-    base_dir.mkdir(parents=True, exist_ok=True)
+    # params_str = f"{EXPERIMENT_LATENCY}_{EXPERIMENT_CHUNK_SIZE}_{T}_{s}"
+    # base_dir = Path("../../tests") / "experiment_results" / params_str
+    # base_dir.mkdir(parents=True, exist_ok=True)
 
-    stats_fname = f"experiments_stats_{params_str}.json"
-    landing_fname = f"landing_counts_{params_str}.parquet"
+    # stats_fname = f"experiments_stats_{params_str}.json"
+    # landing_fname = f"landing_counts_{params_str}.parquet"
 
-    with open(base_dir / stats_fname, "w") as f:
-        json.dump(output_experiments, f, indent=2)
+    # with open(base_dir / stats_fname, "w") as f:
+    #     json.dump(output_experiments, f, indent=2)
 
-    st_time = time.perf_counter()
-    logger.info(f"Saving results to {base_dir / stats_fname}")
-    pq.write_table(table, base_dir / landing_fname)
-    logger.info(
-        "Saving landing counts took " +
-        f"{time.perf_counter() - st_time:.2f} seconds"
-    )
+    # st_time = time.perf_counter()
+    # logger.info(f"Saving results to {base_dir / stats_fname}")
+    # pq.write_table(table, base_dir / landing_fname)
+    # logger.info(
+    #     "Saving landing counts took " +
+    #     f"{time.perf_counter() - st_time:.2f} seconds"
+    # )
 
 if __name__ == "__main__":
     main()

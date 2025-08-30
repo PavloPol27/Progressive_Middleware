@@ -1,6 +1,7 @@
 import io
 import re
 from collections import defaultdict
+import copy
 from math import ceil
 from typing import List, Tuple, Union
 from urllib.parse import urlparse
@@ -9,8 +10,15 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.csv as pa_csv
 import pyarrow.ipc as ipc
+import pyarrow.types as pat
+import pyarrow.compute as pc
 
+import logging
 
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)  
+
+# TESTS ARE DONE
 def select_schema_sample(urls: List[str]) -> List[str]:
     """
     Selects a sample of URLs for schema inference.
@@ -26,13 +34,83 @@ def select_schema_sample(urls: List[str]) -> List[str]:
     sample_size = max(percentage, minimum)
     return urls[:sample_size]
 
+# TESTS ARE DONE
 def extract_file_id(url: str) -> str:
     """Extracts file name ID from URL,
     e.g., '2016-06'.
     """
     filename = urlparse(url).path.split("/")[-1]
     match = re.search(r"\d{4}-\d{2}", filename)
-    return match.group(0) if match else filename.replace(".csv.bz2", "")
+    if match:
+        return match.group(0)
+    
+    # list of possible file extensions to remove
+    extensions = [
+        '.csv', '.csv.gz', '.csv.bz2', '.csv.xz', '.parquet', '.arrow'
+    ]
+    
+    # removes extension from filename
+    result = filename
+    for ext in extensions:
+        if filename.endswith(ext):
+            result = filename.replace(ext, "")
+            break
+    
+    return result
+
+# TESTS ARE DONE
+def align_types_for_schema(schemas: List[pa.Schema]) -> pa.Schema:
+    """
+    Aligns the types from all schemas to a common format.
+    Follows the next hierarchy:
+        string > timestamp > float > int
+    """
+    aligned_fields = []
+    for field in schemas[0]:
+        field_name = field.name
+        field_type = field.type
+
+        # checks if the field exists in all schemas
+        if all(field_name in schema.names for schema in schemas):
+            # gets the types from all schemas
+            types = [schema.field(field_name).type for schema in schemas]
+            # aligns types according to the hierarchy
+            if any(pat.is_string(t) for t in types):
+                aligned_fields.append(pa.field(field_name, pa.string()))
+            elif any(pat.is_timestamp(t) for t in types):
+                aligned_fields.append(pa.field(field_name, pa.timestamp("ms")))
+            elif any(pat.is_floating(t) for t in types):
+                aligned_fields.append(pa.field(field_name, pa.float64()))
+            else:
+                aligned_fields.append(pa.field(field_name, pa.int64()))
+        else:
+            aligned_fields.append(pa.field(field_name, field_type))
+
+    return pa.schema(aligned_fields)
+
+
+# TESTS ARE DONE
+def find_and_drop_null_only_columns(
+    results: List[Tuple[int, str, pa.Schema, pa.RecordBatch]],
+    common_schema: pa.Schema
+) -> pa.Schema:
+        """
+        Identifies columns that are null
+        in every first chunk across all samples.
+        """
+        null_counts = defaultdict(int)
+        total = len(results)
+        for file_id, _url, _schema, chunk in results:
+            for col in chunk.schema.names:
+                arr = chunk.column(chunk.schema.get_field_index(col))
+                if arr.null_count == chunk.num_rows:
+                    null_counts[col] += 1
+        columns_to_drop = [col for col, cnt in null_counts.items() if cnt == total]
+        kept_columns = [
+            common_schema.field(name) for name in common_schema.names
+            if name not in columns_to_drop
+        ]
+        return pa.schema(kept_columns)
 
 
 def build_read_options(
@@ -70,26 +148,16 @@ def build_convert_options(
     return pa_csv.ConvertOptions(
         column_types={field.name: field.type for field in unified},
         include_columns=list(unified.names),
+        timestamp_parsers=[
+            "%Y-%m-%d %H:%M:%S",
+            "%Y-%m-%d %H:%M:%S.%f",
+            "%Y-%m-%dT%H:%M:%S",
+            "%Y-%m-%dT%H:%M:%S.%f",
+        ],
     )
 
 
-def find_null_only_columns(
-    results: List[Tuple[int, str, pa.Schema, pa.RecordBatch]]
-) -> List[str]:
-        """
-        Identifies columns that are null
-        in every first chunk across all samples.
-        """
-        null_counts = defaultdict(int)
-        total = len(results)
-        for file_id, _url, _schema, chunk in results:
-            for col in chunk.schema.names:
-                arr = chunk.column(chunk.schema.get_field_index(col))
-                if arr.null_count == chunk.num_rows:
-                    null_counts[col] += 1
-        return [col for col, cnt in null_counts.items() if cnt == total]
-
-
+# TESTS ARE DONE
 def shuffle_arrow_rows(
     batch_or_table: Union[pa.RecordBatch, pa.Table],
 ) -> Union[pa.RecordBatch, pa.Table]:
@@ -117,6 +185,7 @@ def shuffle_arrow_rows(
     return shuffled
 
 
+# TESTS ARE DONE
 def serialize_batch(batch: pa.RecordBatch) -> bytes:
     """
     Serializes a RecordBatch into Arrow-IPC bytes.
@@ -127,6 +196,7 @@ def serialize_batch(batch: pa.RecordBatch) -> bytes:
     return sink.getvalue()
 
 
+# TESTS ARE DONE
 def serialize_table(table: pa.Table) -> bytes:
     """
     Serializes an entire Arrow Table into one IPC byte stream.
