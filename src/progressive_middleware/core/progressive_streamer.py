@@ -1,3 +1,4 @@
+import io
 import asyncio
 import logging
 import time
@@ -8,6 +9,7 @@ from typing import AsyncIterator, Callable, List, Optional, Tuple
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.ipc as ipc
 import pyarrow.compute as pc
 from pyarrow import RecordBatch, field, schema
 
@@ -33,8 +35,8 @@ class ProgressiveStreamer:
         self,
         url: str,
         files_mix_seed: Optional[int] = None,
-        latency: float = 0.5,
-        short_latency: Optional[float] = None,
+        t0: float = 0.5,
+        delta_t: Optional[float] = None, 
         chunk_size: int = 100_000,
         # FOR TESTING PURPOSES
         window_callback: Callable[
@@ -45,8 +47,8 @@ class ProgressiveStreamer:
     ) -> None:
         self.url = url
         self.files_mix_seed = files_mix_seed
-        self.latency = latency
-        self.short_latency = short_latency
+        self.t0 = t0
+        self.delta_t = delta_t
         self.chunk_size = chunk_size
         # FOR TESTING PURPOSES
         # self._window_callback = window_callback
@@ -100,7 +102,7 @@ class ProgressiveStreamer:
             self.files_mix_seed,
             self.chunk_size
         )
-        window_manager = WindowManager(self.latency, self.short_latency)
+        window_manager = WindowManager(self.t0, self.delta_t)
 
         # initialization of all readers (number of readers + first chunks)
         expected_readers, unified_schema = await middleware.create_readers(
@@ -119,17 +121,17 @@ class ProgressiveStreamer:
         return queue, middleware, window_manager,\
             expected_readers, unified_schema, bg_task
 
-    async def _process_window(
+    async def _process_window_to_batches(
         self,
-        buffer: List[Tuple[int, pa.RecordBatch]],
+        window_manager: WindowManager,
         unified_schema: pa.Schema,
-        wid: int
-    ) -> List[bytes]:
+    ) -> list[pa.RecordBatch]:
         """
         Shuffles & serializes the current buffer,
         measures per-reader and per-window metrics,
         and returns the serialized byte chunks.
         """
+        buffer = window_manager.on_window_expire()  # List[(reader_id, RecordBatch)]
         if not buffer:
             return []
 
@@ -157,7 +159,7 @@ class ProgressiveStreamer:
             table = table.cast(unified_schema)
 
         # shuffles rows and serialize entire table
-        shuffled_table = shuffle_arrow_rows(table)
+        shuffled = shuffle_arrow_rows(table)
 
         # ---------- FOR TESTING PURPOSES -----------------
         # cumulative rows _before_ this window:
@@ -177,12 +179,36 @@ class ProgressiveStreamer:
         # for rel_pos, oid in zip(hits, hit_ids):
         #     final_pos = window_start + int(rel_pos)
         #     landing_counts[oid][final_pos] += 1
-        # -------------------------------------------------
-
-        raw_byte_stream_table = serialize_table(shuffled_table)
         # dt = time.perf_counter() - t0
         # self.window_processing_times.append(dt)
-        return raw_byte_stream_table
+        # -------------------------------------------------
+
+        return shuffled.to_batches()
+
+    async def _write_and_yield(
+        self,
+        batches: list[pa.RecordBatch],
+        writer: pa.ipc.RecordBatchStreamWriter,
+        sink_io: io.BytesIO, 
+        last_pos: int,
+    ) -> tuple[int, bytes] | None:
+        """
+        Writes batches to the Arrow stream and yields only newly written bytes.
+
+        Returns:
+            (new_last_pos, data_bytes) if anything was written, else None.
+        """
+        if not batches:
+            return None
+
+        for b in batches:
+            writer.write_batch(b)
+
+        data_all = sink_io.getvalue()
+        now_pos = len(data_all)
+        if now_pos == last_pos:
+            return None
+        return now_pos, data_all[last_pos:now_pos]
 
     def _final_stats(self) -> None:
         """
@@ -230,7 +256,7 @@ class ProgressiveStreamer:
             )
         logger.info("\n[STREAM] *******************************")
 
-    async def stream(self) -> AsyncIterator[List[bytes]]:
+    async def stream(self) -> AsyncIterator[bytes]:
         """
         Streams shuffled Arrow IPC bytes
         from remote CSV in time-windowed buffers.
@@ -247,80 +273,71 @@ class ProgressiveStreamer:
             bg_task,
         ) = await self._init_stream()
 
-        first_chunks = set()
+        # single Arrow IPC stream 
+        sink_io = io.BytesIO()
+        arrow_out = pa.output_stream(sink_io)
+        writer = ipc.new_stream(arrow_out, unified_schema)
+        last_pos = 0
 
-        while True:
-            # attempts to get next item or timeout
-            timeout = window_manager.get_current_timeout()
+        try:
+            # first_chunks = set()
+            while True:
+                # attempts to get next item or timeout
+                timeout = window_manager.get_current_timeout()
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=timeout)
+                except asyncio.TimeoutError:
+                    batches = await self._process_window_to_batches(
+                        window_manager, unified_schema
+                    )
+                    result = await self._write_and_yield(batches, writer, sink_io, last_pos)
+                    if result is not None:
+                        last_pos, data = result
+                        yield data
+                    continue
+
+                # EOS (end-of-stream) signal
+                if item is None:
+                    break
+
+                tag, body = item
+                if tag == "__metadata__":  # metadata message
+                    expected_readers = body["num_readers"]
+                    continue
+
+                reader_id, chunk = tag, body
+                # first_chunks.add(reader_id)
+                # window_manager changes latency once all first chunks arrive
+                window_manager.add_batch_to_buffer(reader_id, chunk)
+
+                # if window expired, emits the buffer immediately
+                if window_manager.check_window_is_expired():
+                    batches = await self._process_window_to_batches(
+                        window_manager, unified_schema
+                    )
+                    result = await self._write_and_yield(batches, writer, sink_io, last_pos)
+                    if result is not None:
+                        last_pos, data = result
+                        yield data
+
+            # final emit after EOS
+            if window_manager.check_window_has_batches():
+                batches = await self._process_window_to_batches(
+                    window_manager, unified_schema
+                )
+                result = await self._write_and_yield(batches, writer, sink_io, last_pos)
+                if result is not None:
+                    last_pos, data = result
+                    yield data
+        finally:
             try:
-                item = await asyncio.wait_for(queue.get(), timeout=timeout)
-            except asyncio.TimeoutError:
-                # window expired
-                # shuffles the buffer and yields serialized chunks
-                batch_window = window_manager.on_window_expire()
-                wid = window_manager.window_counter  # current window ID
-                # FOR TESTING PURPOSES
-                # if self._window_callback:
-                #     self._window_callback(wid, batch_window)
-                # ---------------------
-                yield await self._process_window(
-                    batch_window,
-                    unified_schema,
-                    wid
-                )
-                continue
-
-            # EOS (end-of-stream) signal
-            if item is None:
-                break
-
-            tag, body = item
-            if tag == "__metadata__":  # metadata message
-                expected_readers = body["num_readers"]
-                continue
-
-            reader_id, chunk = tag, body
-            first_chunks.add(reader_id)
-            # window_manager changes latency once all first chunks arrive
-            window_manager.set_shorter_latency(
-                first_chunks,
-                expected_readers
-            )
-            window_manager.add_batch_to_buffer(reader_id, chunk)
-
-            # if window expired, emits the buffer immediately
-            if window_manager.check_window_is_expired():
-                batch_window = window_manager.on_window_expire()
-                wid = window_manager.window_counter
-                # FOR TESTING PURPOSES
-                # if self._window_callback:
-                #     self._window_callback(wid, batch_window)
-                # ---------------------
-                yield await self._process_window(
-                    batch_window,
-                    unified_schema,
-                    wid
-                )
-
-        # final emit after EOS
-        if window_manager.check_window_has_batches():
-            batch_window = window_manager.on_window_expire()
-            wid = window_manager.window_counter
-            # FOR TESTING PURPOSES
-            # if self._window_callback:
-            #     self._window_callback(wid, batch_window)
-            # ---------------------
-            yield await self._process_window(
-                batch_window,
-                unified_schema,
-                wid
-            )
-            # logger.info(
-            #     f"[Window {window_manager.window_counter} FINAL FLUSH]"
-            # )
-
-        # makes sure background task completes
-        await bg_task
-
+                writer.close()
+            except Exception:
+                pass
+            data_all = sink_io.getvalue()
+            if len(data_all) > last_pos:
+                yield data_all[last_pos:]
+            # makes sure background task completes
+            await bg_task
         # final aggregated statistics
         # self._final_stats()

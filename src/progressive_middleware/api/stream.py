@@ -10,34 +10,40 @@ from progressive_middleware.core.progressive_streamer import (
 )
 
 logger = logging.getLogger(__name__)
-
 router = APIRouter()
 
 
 class StreamRequest(BaseModel):
     """
-    Requests model to validate client input URL.
-    Accepts only valid HTTP/HTTPS URLs.
+    Request model: dataset URL and timing constraints.
+    - t0: desired time to first results (seconds)
+    - delta_t: desired update period between subsequent windows (seconds)
     """
 
     url: HttpUrl
+    t0: float = Field(..., gt=0, description="Time to first results (seconds).")
+    delta_t: float = Field(..., gt=0, description="Update period (seconds).")
 
 
 @router.post("/stream")
 async def stream_chunks(request: StreamRequest):
     """
-    Streams shuffled Arrow-IPC bytes from the given CSV URL
+    Streams a single continuous Arrow IPC stream
+    where the first window lasts t0,
+    then windows repeat every delta_t seconds.
     """
     try:
-        logger.info(f"Received streaming request for URL: {request.url}")
+        logger.info(
+            f"Received streaming request for {request.url} " +
+            f"with {request.t0} time to first results and " +
+            f"{request.delta_t} update period"
+        )
         streamer = ProgressiveStreamer(
             url=str(request.url),
             files_mix_seed=42,
-            latency=5.0,
-            short_latency=2.0,
+            t0=request.t0,
+            delta_t=request.delta_t,
         )
-        # TO DO:
-        # replace StreamingResponse with web socket to handle real-time updates
         return StreamingResponse(
             streamer.stream(), media_type="application/vnd.apache.arrow.stream"
         )

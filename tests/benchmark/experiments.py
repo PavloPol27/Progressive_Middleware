@@ -25,8 +25,9 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # experiment parameters
-DATA_URL = "https://www.aviz.fr/nyc-taxi/green_tripdata_*.csv.bz2"
-EXPERIMENT_LATENCY = 0.5
+DATA_URL = "https://storage.googleapis.com/pegasius27/green_tripdata_*.csv.bz2"
+EXPERIMENT_T0 = 0.5
+EXPERIMENT_DELTA_T = 0.2
 EXPERIMENT_CHUNK_SIZE = 100_000  # bytes per chunk
 
 T, s = 1, 10000  # runs
@@ -37,7 +38,8 @@ random.seed(42)
 samples = random.sample(range(N_ROWS), s)
 
 static_block = {
-    "latency": EXPERIMENT_LATENCY,
+    "t0": EXPERIMENT_T0,
+    "delta_t": EXPERIMENT_DELTA_T,
     "chunk_size": EXPERIMENT_CHUNK_SIZE,
     "total_rows": N_ROWS,
     "num_experiments": T,
@@ -62,7 +64,8 @@ async def run_stream_and_collect():
     streamer = ProgressiveStreamer(
         url=DATA_URL,
         files_mix_seed=42,
-        latency=EXPERIMENT_LATENCY,
+        t0=EXPERIMENT_T0,
+        delta_t=EXPERIMENT_DELTA_T,
         chunk_size=EXPERIMENT_CHUNK_SIZE,
         window_callback=None,
         sample_ids=samples,
@@ -139,37 +142,37 @@ def main():
     Ws = [e["num_windows"] for e in all_experiments]
     logger.info(f"Total experiment took {total_time:.2f} seconds")
 
-    static_block = {
-        "latency": EXPERIMENT_LATENCY,
-        "chunk_size": EXPERIMENT_CHUNK_SIZE,
-        "total_rows": N_ROWS,
-        "num_experiments": T,
-    }
-    aggregate = {
-        "total_time_s": total_time,
-        "min_W": {"value": min(Ws), "run_id": Ws.index(min(Ws))},
-        "max_W": {"value": max(Ws), "run_id": Ws.index(max(Ws))},
-        "variance_W": statistics.pvariance(Ws),
-    }
+    # static_block = {
+    #     "latency": EXPERIMENT_LATENCY,
+    #     "chunk_size": EXPERIMENT_CHUNK_SIZE,
+    #     "total_rows": N_ROWS,
+    #     "num_experiments": T,
+    # }
+    # aggregate = {
+    #     "total_time_s": total_time,
+    #     "min_W": {"value": min(Ws), "run_id": Ws.index(min(Ws))},
+    #     "max_W": {"value": max(Ws), "run_id": Ws.index(max(Ws))},
+    #     "variance_W": statistics.pvariance(Ws),
+    # }
 
-    output_experiments = {
-        "parameters": static_block,
-        "experiment_stats": aggregate,
-        "experiments": all_experiments,
-    }
+    # output_experiments = {
+    #     "parameters": static_block,
+    #     "experiment_stats": aggregate,
+    #     "experiments": all_experiments,
+    # }
 
-    rows = []
-    start_time = time.perf_counter()
-    logger.info("Processing landing counts...")
-    for orig_id, dests in landing_counts.items():
-        for final_pos, cnt in dests.items():
-            rows.append((orig_id, final_pos, cnt))
+    # rows = []
+    # start_time = time.perf_counter()
+    # logger.info("Processing landing counts...")
+    # for orig_id, dests in landing_counts.items():
+    #     for final_pos, cnt in dests.items():
+    #         rows.append((orig_id, final_pos, cnt))
 
-    table = pa.Table.from_pydict({
-        "original_id": [r[0] for r in rows],
-        "final_positions": [r[1] for r in rows],
-        "count": [r[2] for r in rows],
-    })
+    # table = pa.Table.from_pydict({
+    #     "original_id": [r[0] for r in rows],
+    #     "final_positions": [r[1] for r in rows],
+    #     "count": [r[2] for r in rows],
+    # })
     # logger.info(
     #     "Processing landing counts took " +
     #     f"{time.perf_counter() - start_time:.2f} seconds"
