@@ -39,6 +39,8 @@ class ProgressiveStreamer:
         delta_t: Optional[float] = None,
         chunk_size: int = 100_000,
         strategy: Literal["windowed", "chunk_sliding_buffer"] = "windowed",
+        # TO DO: add client type (visualization system, online ml, etc.)
+        client_type: Literal["visualization", "online_ml"] | None = None,
         # FOR TESTING PURPOSES
         window_callback: Callable[
             [int, List[Tuple[int, RecordBatch]]], None
@@ -110,7 +112,11 @@ class ProgressiveStreamer:
         if self.strategy_name == "windowed":
             strategy: BufferStrategy = TimedWindowManager(self.t0, self.delta_t)
         elif self.strategy_name == "chunk_sliding_buffer":
-            strategy = ChunkSlidingBufferManager(t0=self.t0, seed=self.files_mix_seed)
+            strategy = ChunkSlidingBufferManager(
+                t0=self.t0,
+                delta_t=self.delta_t,
+                seed=self.files_mix_seed
+            )
         else:
             raise ValueError(f"Unknown strategy: {self.strategy_name}")
 
@@ -141,9 +147,19 @@ class ProgressiveStreamer:
         measures per-reader and per-window metrics,
         and returns the serialized byte chunks.
         """
+        # Increment the call counter
+        if not hasattr(self, '_process_window_call_count'):
+            self._process_window_call_count = 0
+        self._process_window_call_count += 1
+        
         buffer = strategy.on_window_expire() # List[(reader_id, RecordBatch)]
+        self.total_chunks += len(buffer)
         if not buffer:
             return []
+
+        # if isinstance(strategy, ChunkSlidingBufferManager):
+        #     record_batches = [batch for (_rid, batch) in buffer]
+        #     return record_batches
 
         # computing window-level metrics
         t0 = time.perf_counter()
@@ -152,7 +168,7 @@ class ProgressiveStreamer:
         self.window_chunks_counts.append(window_size)
         self.window_rows_counts.append(total_rows_buffer)
         self.total_rows += total_rows_buffer
-        self.total_chunks += window_size
+    
 
         # per-reader metrics
         record_batches = []
@@ -358,8 +374,8 @@ class ProgressiveStreamer:
         finally:
             if isinstance(strategy, ChunkSlidingBufferManager):
                 drained = strategy.drain_all()
+                self.total_chunks += len(drained)
                 if drained:
-                    # write drained batches using the *existing* writer
                     record_batches = [b for _, b in drained]
                     table = pa.Table.from_batches(
                         record_batches,
@@ -371,7 +387,6 @@ class ProgressiveStreamer:
                     for b in shuffled.to_batches():
                         writer.write_batch(b)
 
-            # 2) Now close writer and yield the tail
             try:
                 writer.close()
             except Exception:
@@ -385,9 +400,11 @@ class ProgressiveStreamer:
                 f"[EOS] Total chunks processed={self.total_chunks}"
             )
 
+            logger.info(
+                f"[EOS] Total process window calls={self._process_window_call_count}")
+
             await bg_task
 
-            # 3) Coverage logs
             if isinstance(strategy, ChunkSlidingBufferManager):
                 logger.info(
                     f"[EOS] Total emissions={strategy.emission_count}, "

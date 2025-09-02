@@ -10,7 +10,6 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-# adjust this to point to your project src
 root = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
 sys.path.insert(0, os.path.join(root, "src"))
 
@@ -65,7 +64,7 @@ async def run_stream_and_collect():
         t0=EXPERIMENT_T0,
         delta_t=EXPERIMENT_DELTA_T,
         chunk_size=EXPERIMENT_CHUNK_SIZE,
-        strategy="windowed",
+        strategy="chunk_sliding_buffer",
         window_callback=None,
         sample_ids=samples,
     )
