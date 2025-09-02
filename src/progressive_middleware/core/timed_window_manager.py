@@ -1,14 +1,16 @@
 import logging
 import time
 from collections import defaultdict
-from typing import List, Optional, Tuple
+from typing import List
 
 from pyarrow import RecordBatch
+
+from .buffer_strategy import BufferStrategy, Record
 
 logger = logging.getLogger(__name__)
 
 
-class WindowManager:
+class TimedWindowManager(BufferStrategy):
     """
     Manages window timing and buffering using (t0, delta_t),
     where first window duration is t0 (time to first results);
@@ -32,7 +34,7 @@ class WindowManager:
         self.first_window_done: bool = False
         self.window_counter: int = 0
 
-        self.buffer: List[Tuple[int, RecordBatch]] = []
+        self.buffer: List[Record] = []
         self.reader_counts = defaultdict(int)
 
     @property
@@ -52,7 +54,7 @@ class WindowManager:
         elapsed = time.perf_counter() - self.window_start
         return max(0.0, self._current_duration() - elapsed)
 
-    def add_batch_to_buffer(self, reader_id: int, batch: RecordBatch) -> None:
+    def add_batch(self, reader_id: int, batch: RecordBatch) -> None:
         """
         Adds a batch to the current window buffer.
         Starts a new window if none is active.
@@ -78,7 +80,7 @@ class WindowManager:
         """
         return bool(self.buffer)
 
-    def on_window_expire(self) -> List[Tuple[int, RecordBatch]]:
+    def on_window_expire(self) -> List[Record]:
         """
         Called when a window expires. Returns the window's buffered batches
         and resets state for the next window. After the first expiration,

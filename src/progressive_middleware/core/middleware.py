@@ -2,29 +2,25 @@ import asyncio
 import logging
 import random
 import time
-from collections import defaultdict, deque
-from typing import Dict, List, Optional
+from collections import deque
+from typing import Dict, Optional
 
 import fsspec
 import pyarrow as pa
-import pyarrow.types as pat
 import pyarrow.csv as pa_csv
-import pyarrow.compute as pc
-
 from pyarrow import RecordBatch
 
 from .schema_inferer import SchemaInferer
 from .utils import (
     build_parse_options,
     build_read_options,
-    build_convert_options,
     extract_file_id,
     select_schema_sample,
     shuffle_arrow_rows,
 )
 
 logger = logging.getLogger(__name__)
-logger.setLevel(logging.INFO)   
+logger.setLevel(logging.INFO)
 
 class Middleware:
     """
@@ -41,7 +37,7 @@ class Middleware:
         - seed (Optional[int]): for reproducibility of shuffling.
         - fs (fsspec.AbstractFileSystem): filesystem for remote access.
     """
-    
+
     def __init__(
         self,
         base_url: str,
@@ -250,7 +246,7 @@ class Middleware:
             # read_next_batch() runs in a thread,
             # but we catch StopIteration there
             chunk = await asyncio.to_thread(
-                self._safe_read, 
+                self._safe_read,
                 reader
             )
             # normal StopIteration handling

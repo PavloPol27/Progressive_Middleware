@@ -1,7 +1,6 @@
-import io
+import logging
 import re
 from collections import defaultdict
-import copy
 from math import ceil
 from typing import List, Tuple, Union
 from urllib.parse import urlparse
@@ -9,14 +8,10 @@ from urllib.parse import urlparse
 import numpy as np
 import pyarrow as pa
 import pyarrow.csv as pa_csv
-import pyarrow.ipc as ipc
 import pyarrow.types as pat
-import pyarrow.compute as pc
-
-import logging
 
 logger = logging.getLogger(__name__)
-logger.setLevel(logging.INFO)  
+logger.setLevel(logging.INFO)
 
 # TESTS ARE DONE
 def select_schema_sample(urls: List[str]) -> List[str]:
@@ -43,19 +38,19 @@ def extract_file_id(url: str) -> str:
     match = re.search(r"\d{4}-\d{2}", filename)
     if match:
         return match.group(0)
-    
+
     # list of possible file extensions to remove
     extensions = [
         '.csv', '.csv.gz', '.csv.bz2', '.csv.xz', '.parquet', '.arrow'
     ]
-    
+
     # removes extension from filename
     result = filename
     for ext in extensions:
         if filename.endswith(ext):
             result = filename.replace(ext, "")
             break
-    
+
     return result
 
 # TESTS ARE DONE
@@ -183,26 +178,3 @@ def shuffle_arrow_rows(
     ):
         return shuffled.to_batches()[0]  # converts back to RecordBatch
     return shuffled
-
-
-# TESTS ARE DONE
-def serialize_batch(batch: pa.RecordBatch) -> bytes:
-    """
-    Serializes a RecordBatch into Arrow-IPC bytes.
-    """
-    sink = io.BytesIO()
-    with ipc.RecordBatchStreamWriter(sink, batch.schema) as writer:
-        writer.write_batch(batch)
-    return sink.getvalue()
-
-
-# TESTS ARE DONE
-def serialize_table(table: pa.Table) -> bytes:
-    """
-    Serializes an entire Arrow Table into one IPC byte stream.
-    """
-    sink = io.BytesIO()
-    # opens a stream writer that can write whole tables
-    with ipc.new_stream(sink, table.schema) as writer:
-        writer.write_table(table)
-    return sink.getvalue()

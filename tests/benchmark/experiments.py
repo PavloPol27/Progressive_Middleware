@@ -3,12 +3,10 @@ import json
 import logging
 import os
 import random
-import statistics
 import sys
 import time
 from pathlib import Path
 
-import keyboard
 import pyarrow as pa
 import pyarrow.parquet as pq
 
@@ -67,6 +65,7 @@ async def run_stream_and_collect():
         t0=EXPERIMENT_T0,
         delta_t=EXPERIMENT_DELTA_T,
         chunk_size=EXPERIMENT_CHUNK_SIZE,
+        strategy="windowed",
         window_callback=None,
         sample_ids=samples,
     )

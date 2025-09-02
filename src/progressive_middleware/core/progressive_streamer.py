@@ -1,21 +1,21 @@
-import io
 import asyncio
+import io
 import logging
-import time
 import sys
-from collections import defaultdict
+import time
 import traceback
-from typing import AsyncIterator, Callable, List, Optional, Tuple
+from collections import defaultdict
+from typing import AsyncIterator, Callable, List, Literal, Optional, Tuple
 
-import numpy as np
 import pyarrow as pa
 import pyarrow.ipc as ipc
-import pyarrow.compute as pc
-from pyarrow import RecordBatch, field, schema
+from pyarrow import RecordBatch
 
+from .buffer_strategy import BufferStrategy
+from .chunk_sliding_buffer import ChunkSlidingBufferManager
 from .middleware import Middleware
-from .utils import serialize_table, shuffle_arrow_rows
-from .window_manager import WindowManager
+from .timed_window_manager import TimedWindowManager
+from .utils import shuffle_arrow_rows
 
 logger = logging.getLogger(__name__)
 
@@ -36,8 +36,9 @@ class ProgressiveStreamer:
         url: str,
         files_mix_seed: Optional[int] = None,
         t0: float = 0.5,
-        delta_t: Optional[float] = None, 
+        delta_t: Optional[float] = None,
         chunk_size: int = 100_000,
+        strategy: Literal["windowed", "chunk_sliding_buffer"] = "windowed",
         # FOR TESTING PURPOSES
         window_callback: Callable[
             [int, List[Tuple[int, RecordBatch]]], None
@@ -50,6 +51,7 @@ class ProgressiveStreamer:
         self.t0 = t0
         self.delta_t = delta_t
         self.chunk_size = chunk_size
+        self.strategy_name = strategy
         # FOR TESTING PURPOSES
         # self._window_callback = window_callback
         # self.sample_ids = sample_ids or set()
@@ -59,6 +61,7 @@ class ProgressiveStreamer:
         self.total_rows = 0
         self.reader_chunks_total = defaultdict(int)
         self.reader_rows_total = defaultdict(int)
+        self.total_chunks = 0
         self.window_chunks_counts: List[int] = []
         self.window_rows_counts: List[int] = []
         self.window_processing_times: List[float] = []
@@ -102,7 +105,14 @@ class ProgressiveStreamer:
             self.files_mix_seed,
             self.chunk_size
         )
-        window_manager = WindowManager(self.t0, self.delta_t)
+
+        # choosing buffering strategy
+        if self.strategy_name == "windowed":
+            strategy: BufferStrategy = TimedWindowManager(self.t0, self.delta_t)
+        elif self.strategy_name == "chunk_sliding_buffer":
+            strategy = ChunkSlidingBufferManager(t0=self.t0, seed=self.files_mix_seed)
+        else:
+            raise ValueError(f"Unknown strategy: {self.strategy_name}")
 
         # initialization of all readers (number of readers + first chunks)
         expected_readers, unified_schema = await middleware.create_readers(
@@ -118,12 +128,12 @@ class ProgressiveStreamer:
         bg_task = self._start_background_streaming_task(
             middleware, expected_readers, queue
         )
-        return queue, middleware, window_manager,\
+        return queue, middleware, strategy,\
             expected_readers, unified_schema, bg_task
 
     async def _process_window_to_batches(
         self,
-        window_manager: WindowManager,
+        strategy: BufferStrategy,
         unified_schema: pa.Schema,
     ) -> list[pa.RecordBatch]:
         """
@@ -131,7 +141,7 @@ class ProgressiveStreamer:
         measures per-reader and per-window metrics,
         and returns the serialized byte chunks.
         """
-        buffer = window_manager.on_window_expire()  # List[(reader_id, RecordBatch)]
+        buffer = strategy.on_window_expire() # List[(reader_id, RecordBatch)]
         if not buffer:
             return []
 
@@ -142,6 +152,7 @@ class ProgressiveStreamer:
         self.window_chunks_counts.append(window_size)
         self.window_rows_counts.append(total_rows_buffer)
         self.total_rows += total_rows_buffer
+        self.total_chunks += window_size
 
         # per-reader metrics
         record_batches = []
@@ -189,7 +200,7 @@ class ProgressiveStreamer:
         self,
         batches: list[pa.RecordBatch],
         writer: pa.ipc.RecordBatchStreamWriter,
-        sink_io: io.BytesIO, 
+        sink_io: io.BytesIO,
         last_pos: int,
     ) -> tuple[int, bytes] | None:
         """
@@ -210,7 +221,7 @@ class ProgressiveStreamer:
             return None
         return now_pos, data_all[last_pos:now_pos]
 
-    def _final_stats(self) -> None:
+    def _final_stats_for_windows(self) -> None:
         """
         Logs per-reader totals and overall window averages.
         """
@@ -267,13 +278,13 @@ class ProgressiveStreamer:
         (
             queue,
             middleware,
-            window_manager,
+            strategy,
             expected_readers,
             unified_schema,
             bg_task,
         ) = await self._init_stream()
 
-        # single Arrow IPC stream 
+        # single Arrow IPC stream
         sink_io = io.BytesIO()
         arrow_out = pa.output_stream(sink_io)
         writer = ipc.new_stream(arrow_out, unified_schema)
@@ -283,14 +294,19 @@ class ProgressiveStreamer:
             # first_chunks = set()
             while True:
                 # attempts to get next item or timeout
-                timeout = window_manager.get_current_timeout()
+                timeout = strategy.get_current_timeout()
                 try:
                     item = await asyncio.wait_for(queue.get(), timeout=timeout)
                 except asyncio.TimeoutError:
                     batches = await self._process_window_to_batches(
-                        window_manager, unified_schema
+                        strategy, unified_schema
                     )
-                    result = await self._write_and_yield(batches, writer, sink_io, last_pos)
+                    result = await self._write_and_yield(
+                        batches,
+                        writer,
+                        sink_io,
+                        last_pos
+                    )
                     if result is not None:
                         last_pos, data = result
                         yield data
@@ -307,37 +323,77 @@ class ProgressiveStreamer:
 
                 reader_id, chunk = tag, body
                 # first_chunks.add(reader_id)
-                # window_manager changes latency once all first chunks arrive
-                window_manager.add_batch_to_buffer(reader_id, chunk)
+                # strategy changes latency once all first chunks arrive
+                strategy.add_batch(reader_id, chunk)
 
                 # if window expired, emits the buffer immediately
-                if window_manager.check_window_is_expired():
+                if strategy.check_window_is_expired():
                     batches = await self._process_window_to_batches(
-                        window_manager, unified_schema
+                        strategy, unified_schema
                     )
-                    result = await self._write_and_yield(batches, writer, sink_io, last_pos)
+                    result = await self._write_and_yield(
+                        batches,
+                        writer,
+                        sink_io,
+                        last_pos
+                    )
                     if result is not None:
                         last_pos, data = result
                         yield data
 
             # final emit after EOS
-            if window_manager.check_window_has_batches():
+            if strategy.check_window_has_batches():
                 batches = await self._process_window_to_batches(
-                    window_manager, unified_schema
+                    strategy, unified_schema
                 )
-                result = await self._write_and_yield(batches, writer, sink_io, last_pos)
+                result = await self._write_and_yield(
+                    batches,
+                    writer,
+                    sink_io,
+                    last_pos
+                )
                 if result is not None:
                     last_pos, data = result
                     yield data
         finally:
+            if isinstance(strategy, ChunkSlidingBufferManager):
+                drained = strategy.drain_all()
+                if drained:
+                    # write drained batches using the *existing* writer
+                    record_batches = [b for _, b in drained]
+                    table = pa.Table.from_batches(
+                        record_batches,
+                        schema=unified_schema
+                    )
+                    if not table.schema.equals(unified_schema):
+                        table = table.cast(unified_schema)
+                    shuffled = shuffle_arrow_rows(table)
+                    for b in shuffled.to_batches():
+                        writer.write_batch(b)
+
+            # 2) Now close writer and yield the tail
             try:
                 writer.close()
             except Exception:
                 pass
+
             data_all = sink_io.getvalue()
             if len(data_all) > last_pos:
                 yield data_all[last_pos:]
-            # makes sure background task completes
+
+            logger.info(
+                f"[EOS] Total chunks processed={self.total_chunks}"
+            )
+
             await bg_task
+
+            # 3) Coverage logs
+            if isinstance(strategy, ChunkSlidingBufferManager):
+                logger.info(
+                    f"[EOS] Total emissions={strategy.emission_count}, "
+                    f"Final buffer size=0 (drained), "
+                    f"Total arrivals={strategy.arrival_count}"
+                )
+
         # final aggregated statistics
-        # self._final_stats()
+        # self._final_stats_for_windows()

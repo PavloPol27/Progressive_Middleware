@@ -1,0 +1,157 @@
+import logging
+import random
+import time
+from typing import List, Optional
+
+import pyarrow as pa
+
+from .buffer_strategy import BufferStrategy, Record
+
+logger = logging.getLogger(__name__)
+
+
+class ChunkSlidingBufferManager(BufferStrategy):
+    """
+    Chunk-wise sliding buffer:
+    1) Fill phase (before t0):
+        - Appends every arriving (reader_id, RecordBatch)
+        into an in-memory buffer.
+        - The buffer size (in chunks) is whatever arrives
+        during [first_arrival, first_arrival + t0].
+
+    2) Sliding phase (after t0):
+        - For each new arriving chunk:
+            1) pick a random existing buffer index,
+            2) emit the chunk currently stored there,
+            3) replace that position with the new arriving chunk.
+        - Emission is one chunk per arrival (no time-based Δt here).
+    """
+
+    def __init__(self, *, t0: float, seed: Optional[int] = None) -> None:
+        assert t0 > 0.0, "t0 must be > 0"
+        self.t0 = float(t0)
+        self._rng = random.Random(seed)
+
+        # buffer of (reader_id, RecordBatch)
+        self._buf: List[Record] = []
+
+        # fill-phase timing
+        self._first_arrival_at: Optional[float] = None
+        self._sliding_active: bool = False
+
+        # one-chunk pending emission after each arrival (in sliding phase)
+        self._emit_ready: bool = False
+        self._pending_emit: Optional[Record] = None
+
+        # for statistics
+        self._emission_count = 0
+        self._arrival_count = 0
+        self._arrived_chunk_ids: set[int] = set()
+        self._initial_chunk_ids: set[int] = set()
+
+    def get_current_timeout(self) -> Optional[float]:
+        """
+        No update-period emission here, because we only emit
+        on next chunk arrival.
+        
+        Returns None so the streamer just waits for arrivals.
+        """
+        return None
+
+    def check_window_is_expired(self) -> bool:
+        """
+        Here the window is expired if we have exactly ONE chunk
+        ready to emit at t0.
+        """
+        return self._emit_ready
+
+    def check_window_has_batches(self) -> bool:
+        """
+        True if there is anything to emit in the end of stream.
+        """
+        return bool(self._buf) or (self._pending_emit is not None)
+
+    def add_batch(self, reader_id: int, batch: pa.RecordBatch) -> None:
+        """
+        Adds a new batch to the buffer.
+        """
+        now = time.perf_counter()
+        if self._first_arrival_at is None:
+            # starting timer right after first ever arrival
+            self._first_arrival_at = now
+
+        # update arrival stats
+        self._arrival_count += 1
+        self._arrived_chunk_ids.add(id(batch))
+
+        if not self._sliding_active:
+            if (now - self._first_arrival_at) < self.t0:
+                # in fill phase we only append chunk in the buffer
+                self._buf.append((reader_id, batch))
+                self._emit_ready = False
+                self._pending_emit = None
+                # to track initial buffer contents
+                self._initial_chunk_ids.add(id(batch))
+                return
+            else:
+                # we switch to sliding phase
+                self._sliding_active = True
+                logger.info(
+                    f"[ChunkSlidingBuffer] Buffer filled at t0={self.t0:.2f}s "
+                    f"with {len(self._buf)} chunks"
+                )
+
+        # in sliding phase on each arrival, we emit one random buffer chunk
+        # and replace it with the new one.
+        if not self._buf:
+            self._buf.append((reader_id, batch))
+            self._emit_ready = False
+            self._pending_emit = None
+            return
+
+        idx = self._rng.randrange(len(self._buf))
+        chunk_to_emit = self._buf[idx]
+        self._buf[idx] = (reader_id, batch)
+
+        # Track stats
+        self._emission_count += 1
+        if self._emission_count % 100 == 0:
+            logger.info(
+                f"[ChunkSlidingBuffer] Emissions={self._emission_count}, "
+                f"BufferSize={len(self._buf)}"
+            )
+
+        # preparing chunk for emission
+        self._pending_emit = chunk_to_emit
+        self._emit_ready = True
+
+    def on_window_expire(self) -> List[Record]:
+        """
+        Returns the one pending chunk prepared by the last arrival, if any.
+        Resets the 'emit ready' flag.
+        """
+        if not self._emit_ready or self._pending_emit is None:
+            return []
+        out = [self._pending_emit]
+        self._pending_emit = None
+        self._emit_ready = False
+        return out
+
+    def drain_all(self) -> List[Record]:
+        """
+        Pops all remaining chunks in random order so the buffer ends empty.
+        """
+        out: List[Record] = []
+        while self._buf:
+            idx = self._rng.randrange(len(self._buf))
+            victim = self._buf.pop(idx)
+            out.append(victim)
+            self._emission_count += 1
+        return out
+
+    @property
+    def arrival_count(self) -> int: return self._arrival_count
+    @property
+    def emission_count(self) -> int: return self._emission_count
+    @property
+    def arrived_ids(self) -> set[int]: return self._arrived_chunk_ids

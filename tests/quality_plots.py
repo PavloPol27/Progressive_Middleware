@@ -1,5 +1,6 @@
-import numpy as np
 import matplotlib.pyplot as plt
+import numpy as np
+
 
 def chunk_bounds_for_index(i, c):
     k = (i-1)//c  # 0-based chunk id

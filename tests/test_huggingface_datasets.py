@@ -1,5 +1,6 @@
-from datasets import load_dataset, interleave_datasets
 import time
+
+from datasets import interleave_datasets, load_dataset
 
 N = 100_000                   # how many rows to consume
 BATCH = 2048                  # try 1024–8192; larger = fewer Python calls

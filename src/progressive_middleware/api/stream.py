@@ -1,5 +1,4 @@
 import logging
-from typing import Optional
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
@@ -23,6 +22,7 @@ class StreamRequest(BaseModel):
     url: HttpUrl
     t0: float = Field(..., gt=0, description="Time to first results (seconds).")
     delta_t: float = Field(..., gt=0, description="Update period (seconds).")
+    strategy: Literal["windowed", "chunk_sliding"] = "chunk_sliding"
 
 
 @router.post("/stream")
@@ -35,14 +35,15 @@ async def stream_chunks(request: StreamRequest):
     try:
         logger.info(
             f"Received streaming request for {request.url} " +
-            f"with {request.t0} time to first results and " +
-            f"{request.delta_t} update period"
+            f"with {request.t0} time to first results, " +
+            f"{request.delta_t} update period, and {request.strategy} strategy"
         )
         streamer = ProgressiveStreamer(
             url=str(request.url),
             files_mix_seed=42,
             t0=request.t0,
             delta_t=request.delta_t,
+            strategy=request.strategy
         )
         return StreamingResponse(
             streamer.stream(), media_type="application/vnd.apache.arrow.stream"

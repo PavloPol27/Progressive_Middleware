@@ -28,6 +28,6 @@ while True:
         counter += 1
     except (
         pa.lib.ArrowInvalid
-    ): 
+    ):
         break
 print("bytes read finally:", buf.tell())

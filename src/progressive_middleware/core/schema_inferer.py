@@ -10,11 +10,11 @@ import pyarrow as pa
 import pyarrow.csv as pa_csv
 
 from .utils import (
+    align_types_for_schema,
     build_convert_options,
     build_parse_options,
     build_read_options,
     find_and_drop_null_only_columns,
-    align_types_for_schema,
 )
 
 logger = logging.getLogger(__name__)
