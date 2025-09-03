@@ -39,8 +39,6 @@ class ProgressiveStreamer:
         delta_t: Optional[float] = None,
         chunk_size: int = 100_000,
         strategy: Literal["windowed", "chunk_sliding_buffer"] = "windowed",
-        # TO DO: add client type (visualization system, online ml, etc.)
-        client_type: Literal["visualization", "online_ml"] | None = None,
         # FOR TESTING PURPOSES
         window_callback: Callable[
             [int, List[Tuple[int, RecordBatch]]], None

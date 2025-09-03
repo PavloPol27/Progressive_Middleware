@@ -22,7 +22,8 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # experiment parameters
-DATA_URL = "https://storage.googleapis.com/pegasius27/green_tripdata_*.csv.bz2"
+# https://www.aviz.fr/nyc-taxi/green_tripdata_*.csv.bz2
+DATA_URL = "https://www.aviz.fr/nyc-taxi/green_tripdata_*.csv.bz2"
 EXPERIMENT_T0 = 0.5
 EXPERIMENT_DELTA_T = 0.2
 EXPERIMENT_CHUNK_SIZE = 100_000  # bytes per chunk

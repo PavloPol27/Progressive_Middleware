@@ -12,6 +12,8 @@ from pyarrow import RecordBatch
 
 from .schema_inferer import SchemaInferer
 from .utils import (
+    build_filesystem_and_paths,
+    sniff_csv_compression,
     build_parse_options,
     build_read_options,
     extract_file_id,
@@ -63,24 +65,6 @@ class Middleware:
         )
         self._parse_opts = build_parse_options()
 
-        if base_url.startswith("https://storage.googleapis.com/"):
-            self.protocol = "gcs"
-            # strip the "https://storage.googleapis.com/" prefix for glob
-            self.normalized_glob = base_url.replace(
-                "https://storage.googleapis.com/", ""
-            )
-            self.fs = fsspec.filesystem(
-                "gcs",
-                token="anon",
-                requester_pays=False
-            )
-        elif base_url.startswith("http://") or base_url.startswith("https://"):
-            self.protocol = "http"
-            self.normalized_glob = base_url
-            self.fs = fsspec.filesystem("http")
-        else:
-            raise ValueError(f"Unsupported URL: {base_url}")
-
         # RNG for file‐ordering shuffle
         self._file_rng = (
             random.Random(files_mix_seed)
@@ -100,10 +84,22 @@ class Middleware:
             Dict[int, pa_csv.CSVStreamingReader]: mapping of reader IDs to
                 initialized readers.
         """
-        # accessing all the files that match the glob pattern
-        raw_files = self.fs.glob(self.normalized_glob)
+        #  building a filesystem and discovering files matching the URL pattern
+        fs, protocol, glob_files = build_filesystem_and_paths(
+            self.base_url,
+            allow_http_glob=True,
+            url_list=None,
+            fs_kwargs={
+                # for gcs
+                # token="anon",
+                # requester_pays=False
+            },
+        )
+        self.fs = fs
+        self.protocol = protocol
+
         logger.info(
-            f"\n[Middleware] Found {len(raw_files)} files matching " +
+            f"\n[Middleware] Found {len(glob_files)} files matching " +
             f"the pattern: {self.base_url}"
         )
 
@@ -121,11 +117,9 @@ class Middleware:
             "https://www.aviz.fr/nyc-taxi/green_tripdata_2016-05.csv.bz2",
             "https://www.aviz.fr/nyc-taxi/green_tripdata_2016-06.csv.bz2",
         ]
-        if self.protocol == "gcs":
-            glob_files = [f"gs://{f}" for f in raw_files]
-        else:
+        if self.protocol == "https":
             glob_files = valid_files
-
+        
         self._file_rng.shuffle(glob_files)
         sample = glob_files[:3]
 
@@ -193,7 +187,8 @@ class Middleware:
         reads the first chunk, and adds a unique ID to each row.
         """
         start = time.perf_counter()
-        wrapper = fsspec.open(url, mode="rb", compression="bz2")
+        comp = sniff_csv_compression(url)
+        wrapper = fsspec.open(url, mode="rb", compression=comp)
         file = await asyncio.to_thread(wrapper.open)
         reader = pa_csv.open_csv(
             file,

@@ -10,6 +10,7 @@ import pyarrow as pa
 import pyarrow.csv as pa_csv
 
 from .utils import (
+    sniff_csv_compression,
     align_types_for_schema,
     build_convert_options,
     build_parse_options,
@@ -80,7 +81,8 @@ class SchemaInferer:
         """
         Infers schema and reads the first chunk from a single file.
         """
-        wrapper = fsspec.open(url, mode="rb", compression="bz2")
+        comp = sniff_csv_compression(url)
+        wrapper = fsspec.open(url, mode="rb", compression=comp)
         file = await asyncio.to_thread(wrapper.open)
 
         # instantiating a reader and retrieving schema + first chunk
