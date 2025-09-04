@@ -39,6 +39,7 @@ class ProgressiveStreamer:
         delta_t: Optional[float] = None,
         chunk_size: int = 100_000,
         strategy: Literal["windowed", "chunk_sliding_buffer"] = "windowed",
+        write_mode: Literal["merge_shuffle", "direct"] = "merge_shuffle",
         # FOR TESTING PURPOSES
         window_callback: Callable[
             [int, List[Tuple[int, RecordBatch]]], None
@@ -52,6 +53,7 @@ class ProgressiveStreamer:
         self.delta_t = delta_t
         self.chunk_size = chunk_size
         self.strategy_name = strategy
+        self.write_mode = write_mode
         # FOR TESTING PURPOSES
         # self._window_callback = window_callback
         # self.sample_ids = sample_ids or set()
@@ -155,9 +157,10 @@ class ProgressiveStreamer:
         if not buffer:
             return []
 
-        # if isinstance(strategy, ChunkSlidingBufferManager):
-        #     record_batches = [batch for (_rid, batch) in buffer]
-        #     return record_batches
+        if isinstance(strategy, ChunkSlidingBufferManager)\
+            and self.write_mode == "direct":
+            record_batches = [batch for (_rid, batch) in buffer]
+            return record_batches
 
         # computing window-level metrics
         t0 = time.perf_counter()

@@ -165,8 +165,7 @@ class Middleware:
         for task in asyncio.as_completed(tasks):
             rid, reader, chunk = await task
             readers[rid] = reader
-            # shuffle locally the chunk
-            await queue.put((rid, shuffle_arrow_rows(chunk)))
+            await queue.put((rid, chunk))
             logger.info(f"\n[Middleware] Reader#{rid} first chunk enqueued")
         duration = time.perf_counter() - start_time
         logger.info(
@@ -251,7 +250,7 @@ class Middleware:
 
             # puts the chunk in the queue
             if chunk.num_rows > 0:
-                await queue.put((rid, shuffle_arrow_rows(chunk)))
+                await queue.put((rid, chunk))
 
             ids.append(rid)
 
