@@ -13,6 +13,7 @@ from pyarrow import RecordBatch
 
 from .buffer_strategy import BufferStrategy
 from .chunk_sliding_buffer import ChunkSlidingBufferManager
+from .row_sliding_buffer import RowSlidingBufferManager
 from .middleware import Middleware
 from .timed_window_manager import TimedWindowManager
 from .utils import shuffle_arrow_rows
@@ -38,7 +39,11 @@ class ProgressiveStreamer:
         t0: float = 0.5,
         delta_t: Optional[float] = None,
         chunk_size: int = 100_000,
-        strategy: Literal["windowed", "chunk_sliding_buffer"] = "windowed",
+        strategy: Literal[
+            "windowed",
+            "row_sliding_buffer", 
+            "chunk_sliding_buffer"
+        ] = "windowed",
         write_mode: Literal["merge_shuffle", "direct"] = "merge_shuffle",
         # FOR TESTING PURPOSES
         window_callback: Callable[
@@ -108,6 +113,11 @@ class ProgressiveStreamer:
             self.chunk_size
         )
 
+        # initialization of all readers (number of readers + first chunks)
+        expected_readers, unified_schema = await middleware.create_readers(
+            queue
+        )
+
         # choosing buffering strategy
         if self.strategy_name == "windowed":
             strategy: BufferStrategy = TimedWindowManager(self.t0, self.delta_t)
@@ -117,13 +127,15 @@ class ProgressiveStreamer:
                 delta_t=self.delta_t,
                 seed=self.files_mix_seed
             )
+        elif self.strategy_name == "row_sliding_buffer":
+            strategy = RowSlidingBufferManager(
+                t0=self.t0,
+                delta_t=self.delta_t,
+                schema=unified_schema,
+                seed=self.files_mix_seed,
+            )
         else:
             raise ValueError(f"Unknown strategy: {self.strategy_name}")
-
-        # initialization of all readers (number of readers + first chunks)
-        expected_readers, unified_schema = await middleware.create_readers(
-            queue
-        )
 
         # FOR TESTING PURPOSES
         # self.reader_id_to_file_id = middleware.reader_id_to_file_id
@@ -151,13 +163,13 @@ class ProgressiveStreamer:
         if not hasattr(self, '_process_window_call_count'):
             self._process_window_call_count = 0
         self._process_window_call_count += 1
-        
-        buffer = strategy.on_window_expire() # List[(reader_id, RecordBatch)]
+
+        buffer = await strategy.on_window_expire() # List[(reader_id, RecordBatch)]
         self.total_chunks += len(buffer)
         if not buffer:
             return []
 
-        if isinstance(strategy, ChunkSlidingBufferManager)\
+        if isinstance(strategy, (ChunkSlidingBufferManager, RowSlidingBufferManager))\
             and self.write_mode == "direct":
             record_batches = [batch for (_rid, batch) in buffer]
             return record_batches
@@ -341,7 +353,7 @@ class ProgressiveStreamer:
                 reader_id, chunk = tag, body
                 # first_chunks.add(reader_id)
                 # strategy changes latency once all first chunks arrive
-                strategy.add_batch(reader_id, chunk)
+                await strategy.add_batch(reader_id, chunk)
 
                 # if window expired, emits the buffer immediately
                 if strategy.check_window_is_expired():
@@ -373,8 +385,10 @@ class ProgressiveStreamer:
                     last_pos, data = result
                     yield data
         finally:
-            if isinstance(strategy, ChunkSlidingBufferManager):
-                drained = strategy.drain_all()
+            if isinstance(
+                strategy, (ChunkSlidingBufferManager, RowSlidingBufferManager)
+            ):
+                drained = await strategy.drain_all()
                 self.total_chunks += len(drained)
                 if drained:
                     record_batches = [b for _, b in drained]
@@ -384,9 +398,17 @@ class ProgressiveStreamer:
                     )
                     if not table.schema.equals(unified_schema):
                         table = table.cast(unified_schema)
-                    shuffled = shuffle_arrow_rows(table)
-                    for b in shuffled.to_batches():
-                        writer.write_batch(b)
+                    if isinstance(strategy, RowSlidingBufferManager)\
+                        and self.write_mode == "direct":
+                        # row strategy already randomizes so we write directly
+                        for b in table.to_batches():
+                            writer.write_batch(b)
+                    else:
+                        # in chunk-sliding we still want to shuffle
+                        # when not in direct mode
+                        shuffled = shuffle_arrow_rows(table)
+                        for b in shuffled.to_batches():
+                            writer.write_batch(b)
 
             try:
                 writer.close()
@@ -398,7 +420,7 @@ class ProgressiveStreamer:
                 yield data_all[last_pos:]
 
             logger.info(
-                f"[EOS] Total chunks processed={self.total_chunks}"
+                f"[EOS] Total chunks emitted={self.total_chunks}"
             )
 
             logger.info(
@@ -408,9 +430,24 @@ class ProgressiveStreamer:
 
             if isinstance(strategy, ChunkSlidingBufferManager):
                 logger.info(
-                    f"[EOS] Total emissions={strategy.emission_count}, "
-                    f"Final buffer size=0 (drained), "
-                    f"Total arrivals={strategy.arrival_count}"
+                    f"[EOS] Total emissions={strategy.emission_count}, \n"
+                    f"Final buffer size=0 (drained), \n"
+                    f"Total arrivals={strategy.arrival_count}\n"
+                )
+
+            if isinstance(strategy, RowSlidingBufferManager):
+                m = strategy.metrics
+                logger.info(
+                    "[RowSlidingBuffer][EOS] "
+                    f"B={m['B']}, arrival_rows={m['arrival_rows']}, \n"
+                    f"emitted_rows={m['emitted_rows']}, emitted_batches={m['emitted_batches']}, \n"
+                    f"avg_k={m['avg_k']:.3f}, \n"
+                    f"t_to_pylist_total={m['t_to_pylist_total']:.3f}s (total), "
+                    f"t_to_pylist_avg={m['t_to_pylist_avg']:.3f}s (avg), \n"
+                    f"t_append_total={m['t_append_total']:.3f}s (total), \n"
+                    f"t_sample_pop_total={m['t_sample_pop_total']:.3f}s (total), \n"
+                    f"t_build_batch_total={m['t_build_batch_total']:.3f}s (total), "
+                    f"t_build_batch_avg={m['t_build_batch_avg']:.3f}s (avg)"
                 )
 
         # final aggregated statistics

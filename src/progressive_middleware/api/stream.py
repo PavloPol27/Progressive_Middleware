@@ -15,6 +15,7 @@ router = APIRouter()
 class StreamRequest(BaseModel):
     """
     Request model: dataset URL and timing constraints.
+    - url: HTTP/HTTPS URL or glob pattern of remote CSV file(s)
     - t0: desired time to first results (seconds)
     - delta_t: desired update period between subsequent windows (seconds)
     """
@@ -22,7 +23,9 @@ class StreamRequest(BaseModel):
     url: HttpUrl
     t0: float = Field(..., gt=0, description="Time to first results (seconds).")
     delta_t: float = Field(..., gt=0, description="Update period (seconds).")
-    strategy: Literal["windowed", "chunk_sliding"] = "chunk_sliding"
+    strategy: Literal[
+        "windowed", "row_sliding_buffer", "chunk_sliding_buffer"
+    ] = "row_sliding_buffer"
 
 
 @router.post("/stream")

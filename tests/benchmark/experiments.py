@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 # https://www.aviz.fr/nyc-taxi/green_tripdata_*.csv.bz2
 DATA_URL = "https://storage.googleapis.com/pegasius27/green_tripdata_*.csv.bz2"
 EXPERIMENT_T0 = 0.5
-EXPERIMENT_DELTA_T = 0.2
+EXPERIMENT_DELTA_T = 0.5
 EXPERIMENT_CHUNK_SIZE = 100_000  # bytes per chunk
 
 T, s = 1, 10000  # runs 
@@ -65,10 +65,8 @@ async def run_stream_and_collect():
         t0=EXPERIMENT_T0,
         delta_t=EXPERIMENT_DELTA_T,
         chunk_size=EXPERIMENT_CHUNK_SIZE,
-        strategy="chunk_sliding_buffer",
-        write_mode = "merge_shuffle",
-        window_callback=None,
-        sample_ids=samples,
+        strategy="row_sliding_buffer",
+        write_mode="direct",
     )
     async for _ in streamer.stream():
         pass

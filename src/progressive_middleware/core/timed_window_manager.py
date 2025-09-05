@@ -54,7 +54,7 @@ class TimedWindowManager(BufferStrategy):
         elapsed = time.perf_counter() - self.window_start
         return max(0.0, self._current_duration() - elapsed)
 
-    def add_batch(self, reader_id: int, batch: RecordBatch) -> None:
+    async def add_batch(self, reader_id: int, batch: RecordBatch) -> None:
         """
         Adds a batch to the current window buffer.
         Starts a new window if none is active.
@@ -80,7 +80,7 @@ class TimedWindowManager(BufferStrategy):
         """
         return bool(self.buffer)
 
-    def on_window_expire(self) -> List[Record]:
+    async def on_window_expire(self) -> List[Record]:
         """
         Called when a window expires. Returns the window's buffered batches
         and resets state for the next window. After the first expiration,

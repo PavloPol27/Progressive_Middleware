@@ -88,7 +88,7 @@ class ChunkSlidingBufferManager(BufferStrategy):
         """
         return bool(self._buf) or bool(self._staged) or bool(self._pending_emit)
 
-    def add_batch(self, reader_id: int, batch: pa.RecordBatch) -> None:
+    async def add_batch(self, reader_id: int, batch: pa.RecordBatch) -> None:
         """
         Adds a new batch to the buffer.
         """
@@ -161,7 +161,7 @@ class ChunkSlidingBufferManager(BufferStrategy):
         self._staged_start_at = None
         self._emit_ready = True
 
-    def on_window_expire(self) -> List[Record]:
+    async def on_window_expire(self) -> List[Record]:
         """
         Return pending micro-batch if:
             - delta_t timeout has come and we have staged chunks to emit.
