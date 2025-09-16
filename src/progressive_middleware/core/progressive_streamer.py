@@ -106,13 +106,12 @@ class ProgressiveStreamer:
         Initialize queue, middleware, window manager,
         readers, schema, and background task.
         """
-        queue = asyncio.Queue()
         middleware = Middleware(
             self.url,
             self.files_mix_seed,
             self.chunk_size
         )
-
+        queue = asyncio.Queue()
         # initialization of all readers (number of readers + first chunks)
         expected_readers, unified_schema = await middleware.create_readers(
             queue
@@ -142,7 +141,6 @@ class ProgressiveStreamer:
         # id_field = field("__id__", pa.int64())
         # unified_schema = schema([id_field] + list(unified_schema))
         # ---------------------
-
         bg_task = self._start_background_streaming_task(
             middleware, expected_readers, queue
         )
@@ -313,6 +311,11 @@ class ProgressiveStreamer:
             bg_task,
         ) = await self._init_stream()
 
+        # throughput measurement
+        start_time = time.perf_counter()
+        last_report = start_time
+        rows_seen = 0
+
         # single Arrow IPC stream
         sink_io = io.BytesIO()
         arrow_out = pa.output_stream(sink_io)
@@ -330,13 +333,8 @@ class ProgressiveStreamer:
                     batches = await self._process_window_to_batches(
                         strategy, unified_schema
                     )
-                    result = await self._write_and_yield(
-                        batches,
-                        writer,
-                        sink_io,
-                        last_pos
-                    )
-                    if result is not None:
+                    result = await self._write_and_yield(batches, writer, sink_io, last_pos)
+                    if result:
                         last_pos, data = result
                         yield data
                     continue
@@ -354,6 +352,15 @@ class ProgressiveStreamer:
                 # first_chunks.add(reader_id)
                 # strategy changes latency once all first chunks arrive
                 await strategy.add_batch(reader_id, chunk)
+
+                rows_seen += chunk.num_rows
+
+                now = time.perf_counter()
+                if now - last_report >= 5:
+                    elapsed = now - start_time
+                    rps = rows_seen / elapsed
+                    logger.info(f"[THROUGHPUT] {rows_seen:,} rows in {elapsed:.2f}s = {rps:,.0f} rows/sec")
+                    last_report = now
 
                 # if window expired, emits the buffer immediately
                 if strategy.check_window_is_expired():
@@ -426,6 +433,10 @@ class ProgressiveStreamer:
             logger.info(
                 f"[EOS] Total process window calls={self._process_window_call_count}")
 
+            end_time = time.perf_counter()
+            total_elapsed = end_time - start_time
+            overall_rps = rows_seen / total_elapsed if total_elapsed > 0 else 0
+            logger.info(f"[THROUGHPUT FINAL] {rows_seen:,} rows in {total_elapsed:.2f}s = {overall_rps:,.0f} rows/sec")
             await bg_task
 
             if isinstance(strategy, ChunkSlidingBufferManager):

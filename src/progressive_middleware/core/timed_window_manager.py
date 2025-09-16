@@ -62,7 +62,7 @@ class TimedWindowManager(BufferStrategy):
         if self.window_start is None:
             self.window_start = time.perf_counter()
             self.window_counter += 1
-            logger.info(f"\n[Window {self.window_counter} START]")
+            # logger.info(f"\n[Window {self.window_counter} START]")
         self.buffer.append((reader_id, batch))
         self.reader_counts[reader_id] += 1
 
@@ -86,14 +86,14 @@ class TimedWindowManager(BufferStrategy):
         and resets state for the next window. After the first expiration,
         we switch to delta_t windows.
         """
-        logger.info(
-            f"\n[Window {self.window_counter} EXPIRE] " +
-            f"emitting {len(self.buffer)} chunks…"
-        )
-        logger.info("[STREAM] --- Window Stats ---")
-        for rid, cnt in sorted(self.reader_counts.items()):
-            logger.info(f"\n[STREAM]   Reader #{rid} : {cnt} chunks")
-        logger.info("\n[STREAM] ----------------------")
+        # logger.info(
+        #     f"\n[Window {self.window_counter} EXPIRE] " +
+        #     f"emitting {len(self.buffer)} chunks…"
+        # )
+        # logger.info("[STREAM] --- Window Stats ---")
+        # for rid, cnt in sorted(self.reader_counts.items()):
+        #     logger.info(f"\n[STREAM]   Reader #{rid} : {cnt} chunks")
+        # logger.info("\n[STREAM] ----------------------")
         old_buf = self.buffer
         self.buffer = []
         self.reader_counts.clear()
@@ -101,5 +101,5 @@ class TimedWindowManager(BufferStrategy):
         # the next window (if any) will run with delta_t
         if not self.first_window_done:
             self.first_window_done = True
-            logger.info(f"Changing to delta_t={self.delta_t}s windows")
+            # logger.info(f"Changing to delta_t={self.delta_t}s windows")
         return old_buf

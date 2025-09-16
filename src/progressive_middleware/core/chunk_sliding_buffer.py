@@ -51,7 +51,7 @@ class ChunkSlidingBufferManager(BufferStrategy):
         self._staged: List[Record] = []  # chunks waiting to emit
         self._staged_start_at: Optional[float] = None
         self._emit_ready: bool = False
-        self._pending_emit: Optional[Record] = None
+        self._pending_emit: Optional[List[Record]] = None
 
         # for statistics
         self._emission_count = 0
@@ -77,8 +77,8 @@ class ChunkSlidingBufferManager(BufferStrategy):
 
     def check_window_is_expired(self) -> bool:
         """
-        Here the window is expired if we have exactly ONE chunk
-        ready to emit at t0.
+        Returns True when staged chunks have been promoted
+        to pending emit (typically after delta_t).
         """
         return self._emit_ready
 
@@ -186,7 +186,7 @@ class ChunkSlidingBufferManager(BufferStrategy):
         # return (rid, batch) pairs
         return out
 
-    def drain_all(self) -> List[Record]:
+    async def drain_all(self) -> List[Record]:
         """
         Pops all remaining chunks in random order so the buffer ends empty.
         """

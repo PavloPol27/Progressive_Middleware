@@ -98,10 +98,10 @@ class Middleware:
         self.fs = fs
         self.protocol = protocol
 
-        logger.info(
-            f"\n[Middleware] Found {len(glob_files)} files matching " +
-            f"the pattern: {self.base_url}"
-        )
+        # logger.info(
+        #     f"\n[Middleware] Found {len(glob_files)} files matching " +
+        #     f"the pattern: {self.base_url}"
+        # )
 
         valid_files = [
             "https://www.aviz.fr/nyc-taxi/green_tripdata_2015-07.csv.bz2",
@@ -121,13 +121,13 @@ class Middleware:
             glob_files = valid_files
         
         self._file_rng.shuffle(glob_files)
-        sample = glob_files[:3]
+        sample = glob_files
 
         self.reader_id_to_file_id = {
             idx: extract_file_id(url)
             for idx, url in enumerate(sample)
         }
-        logger.info(f"[Middleware] Reader ID to File ID mapping: {self.reader_id_to_file_id}")
+        # logger.info(f"[Middleware] Reader ID to File ID mapping: {self.reader_id_to_file_id}")
 
         # sends to the ProgressiveStreamer the total number of files
         # (required for latency picking)
@@ -140,9 +140,9 @@ class Middleware:
         unified_schema, convert_opts = await inferer.get_unified_schema()
 
         self._target_schema = unified_schema
-        logger.info(
-            f"\n[Middleware] Unified schema inferred: {self._target_schema}"
-        )
+        # logger.info(
+        #     f"\n[Middleware] Unified schema inferred: {self._target_schema}"
+        # )
 
         # opening the rest files and reading
         # the first chunk from each file
@@ -166,12 +166,12 @@ class Middleware:
             rid, reader, chunk = await task
             readers[rid] = reader
             await queue.put((rid, chunk))
-            logger.info(f"\n[Middleware] Reader#{rid} first chunk enqueued")
+            # logger.info(f"\n[Middleware] Reader#{rid} first chunk enqueued")
         duration = time.perf_counter() - start_time
-        logger.info(
-            f"\n[Middleware] Initialized {len(readers)} " +
-            f"readers in {duration:.3f}s"
-        )
+        # logger.info(
+        #     f"\n[Middleware] Initialized {len(readers)} " +
+        #     f"readers in {duration:.3f}s"
+        # )
         return readers, unified_schema
 
     async def _open_and_read_first(
@@ -197,10 +197,10 @@ class Middleware:
         )
         chunk = await asyncio.to_thread(reader.read_next_batch)
 
-        logger.info(
-            f"\n[Middleware] Initialized reader {rid} ({url}) " +
-            f"in {time.perf_counter() - start:.3f}s"
-        )
+        # logger.info(
+        #     f"\n[Middleware] Initialized reader {rid} ({url}) " +
+        #     f"in {time.perf_counter() - start:.3f}s"
+        # )
         return rid, reader, chunk
 
     def _safe_read(self, reader) -> Optional[RecordBatch]:
@@ -233,7 +233,7 @@ class Middleware:
         while True:
             # all readers exhausted.
             if len(reader_done) == len(readers):
-                logger.info("\n[STREAM] All readers exhausted.")
+                # logger.info("\n[STREAM] All readers exhausted.")
                 break
             rid = ids.popleft()
             reader = readers[rid]

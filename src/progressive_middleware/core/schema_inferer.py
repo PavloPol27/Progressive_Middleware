@@ -54,9 +54,9 @@ class SchemaInferer:
         if os.path.exists(cache_file):
             with open(cache_file, "rb") as f:
                 schema = pickle.load(f)
-            logger.info(
-                f"\n[SchemaInferer] Loaded schema from cache: {cache_file}"
-            )
+            # logger.info(
+            #     f"\n[SchemaInferer] Loaded schema from cache: {cache_file}"
+            # )
             return schema
         return None
 
@@ -71,9 +71,9 @@ class SchemaInferer:
         os.makedirs(self.CACHE_DIR, exist_ok=True)
         with open(cache_file, "wb") as f:
             pickle.dump(schema, f)
-        logger.info(
-            f"\n[SchemaInferer] Saved schema to cache: {cache_file}"
-        )
+        # logger.info(
+        #     f"\n[SchemaInferer] Saved schema to cache: {cache_file}"
+        # )
 
     async def _infer_schema_for_one_file(
         self, url: str, file_id: int
@@ -146,17 +146,17 @@ class SchemaInferer:
             unified_schema: pa.Schema
             convert_options: pa_csv.ConvertOptions
         """
-        logger.info(
-            "\n[SchemaInferer] Starting schema inference and reader setup..."
-        )
-        logger.info(
-            "\n[SchemaInferer] Loading or inferring schemas from cache..."
-        )
+        # logger.info(
+        #     "\n[SchemaInferer] Starting schema inference and reader setup..."
+        # )
+        # logger.info(
+        #     "\n[SchemaInferer] Loading or inferring schemas from cache..."
+        # )
         cached = self._load_cached_schema()
         if cached is not None:
             return cached, build_convert_options(cached)
 
-        logger.info("\n[SchemaInferer] No cache found, running inference...")
+        # logger.info("\n[SchemaInferer] No cache found, running inference...")
         unified_schema = await self._unify_schema()
 
         # saving the unified schema to cache for future runs
