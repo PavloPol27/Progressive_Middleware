@@ -23,14 +23,14 @@ logger = logging.getLogger(__name__)
 
 # experiment parameters
 # https://www.aviz.fr/nyc-taxi/green_tripdata_*.csv.bz2
-DATA_URL = "https://storage.googleapis.com/pegasius27/green_tripdata_*.csv.bz2"
-EXPERIMENT_T0 = 0.5
-EXPERIMENT_DELTA_T = 0.5
-EXPERIMENT_CHUNK_SIZE = 100_000  # bytes per chunk
+DATA_URL = "https://www.aviz.fr/nyc-taxi/green_tripdata_*.csv.bz2"
+EXPERIMENT_T0 = 10.0  # seconds
+EXPERIMENT_DELTA_T = 5.0  # seconds
+EXPERIMENT_CHUNK_SIZE = 1_000_000  # bytes per chunk
 
 T, s = 1, 10000  # runs 
 # full dataset size = 18_029_057
-N_ROWS = 1_835_574   # test dataset size
+N_ROWS = 18_355_780   # test dataset size
 
 random.seed(42)
 samples = random.sample(range(N_ROWS), s)
@@ -65,8 +65,8 @@ async def run_stream_and_collect():
         t0=EXPERIMENT_T0,
         delta_t=EXPERIMENT_DELTA_T,
         chunk_size=EXPERIMENT_CHUNK_SIZE,
-        strategy="row_sliding_buffer",
-        write_mode="direct",
+        strategy="chunk_sliding_buffer",
+        write_mode="merge_shuffle",
     )
     async for _ in streamer.stream():
         pass

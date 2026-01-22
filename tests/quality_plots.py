@@ -169,38 +169,38 @@ def Q4_from_sliding(N, B):
 # plt.close()
 
 # # ----------------- Approach 4: early/middle/late PMFs (3 separate plots) -----------------
-N4, B4 = 500, 50
-i_start, i_mid, i_end = 20, N4//2, N4-20
+# N4, B4 = 500, 50
+# i_start, i_mid, i_end = 20, N4//2, N4-20
 
-for i_val, label in [(i_start, "early"), (i_mid, "middle"), (i_end, "late")]:
-    u = u_pmf_for_record(N4, B4, i_val)
-    plt.figure(figsize=(10, 3.5))
-    plt.plot(np.arange(1, N4+1), u, color='purple')
-    plt.title(f"Approach 4 — Output Position Probabilities for {label} record i={i_val} (N={N4}, B={B4})")
-    plt.xlabel("Output position j")
-    plt.ylabel("Probability")
-    plt.grid(True)
-    plt.tight_layout()
-    out = f"approach4_pmf_{label}.png"
-    plt.savefig(out, dpi=160)
-    plt.close()
+# for i_val, label in [(i_start, "early"), (i_mid, "middle"), (i_end, "late")]:
+#     u = u_pmf_for_record(N4, B4, i_val)
+#     plt.figure(figsize=(10, 3.5))
+#     plt.plot(np.arange(1, N4+1), u, color='purple')
+#     plt.title(f"Approach 4 — Output Position Probabilities for {label} record i={i_val} (N={N4}, B={B4})")
+#     plt.xlabel("Output position j")
+#     plt.ylabel("Probability")
+#     plt.grid(True)
+#     plt.tight_layout()
+#     out = f"approach4_pmf_{label}.png"
+#     plt.savefig(out, dpi=160)
+#     plt.close()
 
 out_a4_early = "approach4_pmf_early.png"
 out_a4_middle = "approach4_pmf_middle.png"
 out_a4_late = "approach4_pmf_late.png"
 
 # ----------------- Bias matrix for sliding buffer (RdYlGn) -----------------
-N_bm, B_bm = 200, 20
+N_bm, B_bm = 200, 200
 M = build_bias_matrix_sliding(N_bm, B_bm)
 plt.figure(figsize=(7.5, 5))
 plt.imshow(M, aspect='auto', origin='upper', cmap="RdYlGn")
-plt.title(f"Sliding Buffer - Bias Matrix M (N={N_bm}, B={B_bm})")
+plt.title(f"Sliding Reservoir Shuffle\nProbability Distribution Matrix M (N={N_bm}, B={B_bm})")
 plt.xlabel("Final position j")
 plt.ylabel("Original index i")
 plt.colorbar(label="Probability")
 plt.tight_layout()
 plt.grid(False)
-out_bmatrix = "sliding_bias_matrix_for_4.png"
+out_bmatrix = "sliding_bias_matrix_for_4_4.png"
 plt.savefig(out_bmatrix, dpi=160)
 plt.close()
 
