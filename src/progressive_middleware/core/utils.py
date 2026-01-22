@@ -1,16 +1,151 @@
-import io
+import fsspec
+import logging
 import re
 from collections import defaultdict
 from math import ceil
-from typing import List, Tuple, Union
+from typing import List, Tuple, Union, Dict, Any
 from urllib.parse import urlparse
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.csv as pa_csv
-import pyarrow.ipc as ipc
+import pyarrow.types as pat
+
+from urllib.parse import urlparse
+from typing import Optional
+
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
 
 
+def convert_https_to_gcs(url: str) -> str:
+    """
+    Converts Google Storage HTTPS URLs to gs://
+    """
+    if url.lower().startswith("https://storage.googleapis.com/"):
+        return "gs://" + url.split("https://storage.googleapis.com/")[1]
+    return url
+
+def split_url(url: str) -> Tuple[str, str]:
+    """
+    Splits URL into (protocol, path_or_url).
+    - For http(s): we keep full URL.
+    - For cloud FS: we return protocol + bucket/key or netloc+path.
+    - For file: we return protocol + plain path.
+    """
+    p = urlparse(url)
+    protocol = (p.scheme or "file").lower()
+
+    if protocol in ("http", "https"):
+        return protocol, url
+    if protocol in ("gs", "gcs"):
+        return "gcs", f"{p.netloc}{p.path}"
+    if protocol == "s3":
+        return "s3", f"{p.netloc}{p.path}"
+    if protocol in ("abfs", "abfss", "hdfs", "webhdfs"):
+        return protocol, f"{p.netloc}{p.path}"
+    if protocol == "file":
+        return "file", p.path
+    return "file", url
+
+def create_filesystem(protocol: str, fs_kwargs: Dict[str, Any]) -> Tuple[fsspec.AbstractFileSystem, str]:
+    """
+    Creation of fsspec filesystem based on protocol.
+    """
+    if protocol in ("gcs", "gs"):
+        return fsspec.filesystem("gcs", **fs_kwargs), "gcs"
+    if protocol == "s3":
+        return fsspec.filesystem("s3", **fs_kwargs), "s3"
+    if protocol in ("abfs", "abfss"):
+        return fsspec.filesystem("abfs", **fs_kwargs), protocol
+    if protocol == "hdfs":
+        return fsspec.filesystem("hdfs", **fs_kwargs), "hdfs"
+    if protocol == "webhdfs":
+        return fsspec.filesystem("webhdfs", **fs_kwargs), "webhdfs"
+    if protocol in ("http", "https"):
+        return fsspec.filesystem("http", **fs_kwargs), protocol
+    return fsspec.filesystem("file"), "file"
+
+
+def urls_to_list(
+    protocol: str,
+    path_or_url: str,
+    fs: fsspec.AbstractFileSystem,
+    *,
+    allow_http_glob: bool,
+    url_list: Optional[List[str]]
+) -> List[str]:
+    """
+    Expands base url into list of file URLs, handling globbing and url lists.
+    """
+    has_wildcard = any(ch in path_or_url for ch in ["*", "?", "["])
+
+    if protocol in ("http", "https"):
+        # we can list file urls directly
+        if url_list is not None:
+            return list(url_list)
+        # we try to use glob if allowed
+        elif allow_http_glob:
+            return fs.glob(path_or_url)
+        else:
+            # if a wildcard is not valid, we raise an error
+            if has_wildcard:
+                raise ValueError(
+                    "HTTP/HTTPS globbing is typically unsupported. "
+                    "Provide a manifest (list of URLs), enable allow_http_glob=True "
+                    "(only if the server lists directories), or switch to a cloud FS."
+                )
+            return [path_or_url]
+
+    # attaching specific system prefixes to urls
+    urls = fs.glob(path_or_url)
+    if protocol == "gcs":
+        return [f"gs://{u}" for u in urls]
+    if protocol == "s3":
+        return [f"s3://{u}" for u in urls]
+    if protocol in ("abfs", "abfss", "hdfs", "webhdfs"):
+        return [f"{protocol}://{u}" for u in urls]
+    return urls 
+
+
+def build_filesystem_and_paths(
+    base_url: str,
+    *,
+    allow_http_glob: bool = False,
+    url_list: Optional[List[str]] = None,
+    fs_kwargs: Optional[Dict[str, Any]] = None,
+) -> Tuple[fsspec.AbstractFileSystem, str, List[str]]:
+    """
+    Returns (fs, protocol, urls) for a base_url which may include globs.
+    """
+    fs_kwargs = fs_kwargs or {}
+
+    base_url = convert_https_to_gcs(base_url)
+    scheme, path_or_url = split_url(base_url)
+
+    fs, protocol = create_filesystem(scheme, fs_kwargs)
+    urls = urls_to_list(protocol, path_or_url, fs,
+                        allow_http_glob=allow_http_glob,
+                        url_list=url_list)
+    return fs, protocol, urls
+
+
+def sniff_csv_compression(url: str) -> Optional[str]:
+    """
+    Returns 'gzip' | 'bz2' | 'xz' | None (for raw CSV) based on file extension.
+    """
+    p = urlparse(url).path.lower()
+    if p.endswith(".csv.gz"):
+        return "gzip"
+    if p.endswith(".csv.bz2"):
+        return "bz2"
+    if p.endswith(".csv.xz"):
+        return "xz"
+    if p.endswith(".csv"):
+        return None
+    return None
+
+# TESTS ARE DONE
 def select_schema_sample(urls: List[str]) -> List[str]:
     """
     Selects a sample of URLs for schema inference.
@@ -26,13 +161,83 @@ def select_schema_sample(urls: List[str]) -> List[str]:
     sample_size = max(percentage, minimum)
     return urls[:sample_size]
 
+# TESTS ARE DONE
 def extract_file_id(url: str) -> str:
     """Extracts file name ID from URL,
     e.g., '2016-06'.
     """
     filename = urlparse(url).path.split("/")[-1]
     match = re.search(r"\d{4}-\d{2}", filename)
-    return match.group(0) if match else filename.replace(".csv.bz2", "")
+    if match:
+        return match.group(0)
+
+    # list of possible file extensions to remove
+    extensions = [
+        '.csv', '.csv.gz', '.csv.bz2', '.csv.xz', '.parquet', '.arrow'
+    ]
+
+    # removes extension from filename
+    result = filename
+    for ext in extensions:
+        if filename.endswith(ext):
+            result = filename.replace(ext, "")
+            break
+
+    return result
+
+# TESTS ARE DONE
+def align_types_for_schema(schemas: List[pa.Schema]) -> pa.Schema:
+    """
+    Aligns the types from all schemas to a common format.
+    Follows the next hierarchy:
+        string > timestamp > float > int
+    """
+    aligned_fields = []
+    for field in schemas[0]:
+        field_name = field.name
+        field_type = field.type
+
+        # checks if the field exists in all schemas
+        if all(field_name in schema.names for schema in schemas):
+            # gets the types from all schemas
+            types = [schema.field(field_name).type for schema in schemas]
+            # aligns types according to the hierarchy
+            if any(pat.is_string(t) for t in types):
+                aligned_fields.append(pa.field(field_name, pa.string()))
+            elif any(pat.is_timestamp(t) for t in types):
+                aligned_fields.append(pa.field(field_name, pa.timestamp("ms")))
+            elif any(pat.is_floating(t) for t in types):
+                aligned_fields.append(pa.field(field_name, pa.float64()))
+            else:
+                aligned_fields.append(pa.field(field_name, pa.int64()))
+        else:
+            aligned_fields.append(pa.field(field_name, field_type))
+
+    return pa.schema(aligned_fields)
+
+
+# TESTS ARE DONE
+def find_and_drop_null_only_columns(
+    results: List[Tuple[int, str, pa.Schema, pa.RecordBatch]],
+    common_schema: pa.Schema
+) -> pa.Schema:
+        """
+        Identifies columns that are null
+        in every first chunk across all samples.
+        """
+        null_counts = defaultdict(int)
+        total = len(results)
+        for file_id, _url, _schema, chunk in results:
+            for col in chunk.schema.names:
+                arr = chunk.column(chunk.schema.get_field_index(col))
+                if arr.null_count == chunk.num_rows:
+                    null_counts[col] += 1
+        columns_to_drop = [col for col, cnt in null_counts.items() if cnt == total]
+        kept_columns = [
+            common_schema.field(name) for name in common_schema.names
+            if name not in columns_to_drop
+        ]
+        return pa.schema(kept_columns)
 
 
 def build_read_options(
@@ -70,26 +275,16 @@ def build_convert_options(
     return pa_csv.ConvertOptions(
         column_types={field.name: field.type for field in unified},
         include_columns=list(unified.names),
+        timestamp_parsers=[
+            "%Y-%m-%d %H:%M:%S",
+            "%Y-%m-%d %H:%M:%S.%f",
+            "%Y-%m-%dT%H:%M:%S",
+            "%Y-%m-%dT%H:%M:%S.%f",
+        ],
     )
 
 
-def find_null_only_columns(
-    results: List[Tuple[int, str, pa.Schema, pa.RecordBatch]]
-) -> List[str]:
-        """
-        Identifies columns that are null
-        in every first chunk across all samples.
-        """
-        null_counts = defaultdict(int)
-        total = len(results)
-        for file_id, _url, _schema, chunk in results:
-            for col in chunk.schema.names:
-                arr = chunk.column(chunk.schema.get_field_index(col))
-                if arr.null_count == chunk.num_rows:
-                    null_counts[col] += 1
-        return [col for col, cnt in null_counts.items() if cnt == total]
-
-
+# TESTS ARE DONE
 def shuffle_arrow_rows(
     batch_or_table: Union[pa.RecordBatch, pa.Table],
 ) -> Union[pa.RecordBatch, pa.Table]:
@@ -115,24 +310,3 @@ def shuffle_arrow_rows(
     ):
         return shuffled.to_batches()[0]  # converts back to RecordBatch
     return shuffled
-
-
-def serialize_batch(batch: pa.RecordBatch) -> bytes:
-    """
-    Serializes a RecordBatch into Arrow-IPC bytes.
-    """
-    sink = io.BytesIO()
-    with ipc.RecordBatchStreamWriter(sink, batch.schema) as writer:
-        writer.write_batch(batch)
-    return sink.getvalue()
-
-
-def serialize_table(table: pa.Table) -> bytes:
-    """
-    Serializes an entire Arrow Table into one IPC byte stream.
-    """
-    sink = io.BytesIO()
-    # opens a stream writer that can write whole tables
-    with ipc.new_stream(sink, table.schema) as writer:
-        writer.write_table(table)
-    return sink.getvalue()
